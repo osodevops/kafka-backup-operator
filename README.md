@@ -537,12 +537,11 @@ For non-OAuth broker authentication, omit `spec.kafkaCluster.oauth`.
 `SASL_SSL` selects OAuth only when a binding is supplied. `OAUTHBEARER` is a
 case-insensitive TLS-only alias for `SASL_SSL` and requires the binding. Do not
 combine broker OAuth with `saslSecret` or a plaintext protocol. The extensions
-are optional. Broker TLS uses public trust roots unless a custom CA is supplied
-through `caSecret` or `tlsSecret`.
+are optional. With broker OAuth, TLS uses public trust roots unless a custom CA
+is supplied through `caSecret` or `tlsSecret`.
 
-Each named entry in `spec.oauth.providers` requires an explicit `type`.
-Existing client-credentials configurations without it must add
-`type: oidc_client_credentials`.
+Define named providers under `spec.oauth.providers`, with an explicit `type`
+and the fields for that provider:
 
 | Provider type | Configuration |
 | --- | --- |
@@ -557,14 +556,22 @@ mounted federated-token file. Explicit credential/token file paths must be
 absolute paths inside the operator pod and are used without prefixing.
 Only fields belonging to the selected provider type are accepted.
 
-For `oidc_client_credentials`, use either `tokenEndpointUrl` or `issuer`. Mount both OIDC credential files
-read-only and specify their full paths inside the operator pod. The directory
-in the example is not required. A backup or restore can select different providers
+For `oidc_client_credentials`, use either `tokenEndpointUrl` or `issuer`.
+Mount both OIDC credential files read-only and specify their full paths inside
+the operator pod. The directory in the example is not required.
+A backup or restore can select different providers
 for Kafka and Schema Registry, or use the same name to share a token cache.
 Only referenced providers are resolved. Credential paths are not restricted by
 resource namespace. Grant resource write access only to principals trusted with
 files readable by the operator, and restrict operator egress to approved brokers
 and identity providers.
+
+Optional `spec.oauth.cache` settings apply to the selected providers. Durations
+are human-readable strings: `refresh_before_expiry` defaults to `5m`,
+`clock_skew` to `30s`, and `min_refresh_interval` to `30s`.
+`refresh_fraction` defaults to `0.8` and must be greater than `0` and less than
+`1`. Tokens refresh at the earlier of that fraction of their lifetime or
+`refresh_before_expiry` before expiry, subject to `min_refresh_interval`.
 
 ### Confluent Schema Registry
 
@@ -584,7 +591,7 @@ schemaRegistry:
     timeout_ms: 10000
   backupOptions:
     subjects: ["orders-*"]
-    snapshotInterval: {secs: 900, nanos: 0}
+    snapshotInterval: 15m
     failOnPartial: true
 ```
 
@@ -613,16 +620,18 @@ validation-only; it does not preview or write to either service. Omitting
 operation.
 
 Continuous backups take periodic snapshots and a final snapshot; one-shot backups
-take a single snapshot. With `failOnPartial: false` (default), registry snapshot
-failures are logged and do not fail an otherwise successful Kafka backup. With
+take a single snapshot. `backupOptions.snapshotInterval` accepts positive
+human-readable durations such as `15m`, `1h 30m`, or `500ms` and defaults to `15m`.
+With `failOnPartial: false` (default), registry snapshot failures are logged as
+warnings and do not fail an otherwise successful Kafka backup. With
 `failOnPartial: true`, a failed periodic snapshot promptly requests graceful
 Kafka backup shutdown, and the backup is marked Failed after cleanup; it does not
 wait for the continuous backup to finish naturally or attempt a final registry
 refresh.
 
 For OAuth, select a named provider in `spec.schemaRegistry.auth` and define it
-under `spec.oauth.providers` on either resource. This example uses a Secret
-volume mounted into the operator pod for both OIDC client credentials:
+under `spec.oauth.providers` on either resource. This example uses Azure workload
+identity with a federated-token file mounted into the operator pod:
 
 ```yaml
 schemaRegistry:
@@ -641,8 +650,9 @@ oauth:
     refresh_before_expiry: 1m
 ```
 
-Only the selected provider is resolved. Set either `tokenEndpointUrl` or
-`issuer`; `clientAuth` defaults to `basic` and also accepts `post`. Optional
+Only the selected provider is resolved. For `type: oidc_client_credentials`,
+set either `tokenEndpointUrl` or `issuer` and mount both client credential files;
+`clientAuth` defaults to `basic` and also accepts `post`. Optional
 Confluent fields `target_sr_cluster` and `identity_pool_id` stay in `auth`.
 
 Use the chart's `extraVolumes` and `extraVolumeMounts` to mount the credential
@@ -693,7 +703,7 @@ spec:
       groups: ["sales-*"]
       includeExport: true
       failOnPartial: true
-      snapshotInterval: {secs: 900, nanos: 0}
+      snapshotInterval: 15m
 ```
 
 For Basic auth use `usernameFilePath` and `passwordFilePath`. For mTLS use
@@ -702,6 +712,10 @@ OIDC accepts optional `scope`; omit `auth` or use `type: none` for no
 authentication. Mount credential files read-only at absolute paths in the
 operator pod. As with Confluent, grant resource write access only to principals
 trusted with files readable by the operator.
+
+Apicurio's `backupOptions.snapshotInterval` uses the same positive duration
+strings and `15m` default as Confluent. Its `auth.type: oidc` settings are local
+to the Apicurio block; they do not reference `spec.oauth.providers`.
 
 For an Apicurio-to-Apicurio restore, set `spec.apicurioRegistry.url` and any
 authentication or TLS settings on `KafkaRestore`. The default `preserve` ID

@@ -129,26 +129,17 @@ spec:
                         type: boolean
                       includeVersions:
                         default: all
-                        description: "`schema_registry.backup.include_versions`."
+                        description: Schema versions included in a registry backup.
                         enum:
                         - all
                         - latest
                         type: string
                       snapshotInterval:
+                        description: |-
+                          Positive snapshot cadence for `spec.continuous: true`, such as `15m` or `500ms`.
+                          Defaults to 15 minutes; one-shot backups snapshot once.
                         nullable: true
-                        properties:
-                          nanos:
-                            format: uint32
-                            minimum: 0.0
-                            type: integer
-                          secs:
-                            format: uint64
-                            minimum: 0.0
-                            type: integer
-                        required:
-                        - nanos
-                        - secs
-                        type: object
+                        type: string
                     type: object
                   connection:
                     nullable: true
@@ -178,7 +169,7 @@ spec:
                     default: true
                     type: boolean
                   tls:
-                    description: "`schema_registry.tls`."
+                    description: TLS settings for a registry connection.
                     nullable: true
                     properties:
                       ca_cert:
@@ -762,8 +753,7 @@ spec:
                           and cannot be restored. With `failOnPartial: true` the backup
                           also fails; a failed periodic snapshot stops a continuous Kafka backup
                           gracefully. With `false` (default) the Kafka data backup's
-                          result decides the exit status and the failure is logged as an error.
-                          `backup --schema-only` always fails on an incomplete snapshot.
+                          result decides the resource outcome and the failure is logged as a warning.
                         type: boolean
                       includeReferences:
                         default: true
@@ -788,23 +778,12 @@ spec:
                         type: string
                       snapshotInterval:
                         description: |-
-                          How often a continuous backup (`backupOptions.continuous: true`) takes a new
-                          snapshot. Duration object (`{secs: 900, nanos: 0}`); default 15 minutes.
+                          How often a continuous backup (`spec.continuous: true`) takes a new
+                          snapshot. Positive human-readable duration such as `15m` or `500ms`;
+                          default 15 minutes.
                           One-shot backups snapshot once.
                         nullable: true
-                        properties:
-                          nanos:
-                            format: uint32
-                            minimum: 0.0
-                            type: integer
-                          secs:
-                            format: uint64
-                            minimum: 0.0
-                            type: integer
-                        required:
-                        - nanos
-                        - secs
-                        type: object
+                        type: string
                       subjects:
                         default:
                         - "*"
@@ -1404,7 +1383,7 @@ spec:
                     default: true
                     type: boolean
                   tls:
-                    description: "`schema_registry.tls`."
+                    description: TLS settings for a registry connection.
                     nullable: true
                     properties:
                       ca_cert:
@@ -2498,8 +2477,8 @@ spec:
                       dryRun:
                         default: false
                         description: |-
-                          Plan only: report what would be registered, skipped, rewritten or in
-                          conflict, and change nothing. `restore.dry_run` implies it.
+                          Validate the whole restore without writing schemas or Kafka records.
+                          This does not plan against the live registry. `spec.dryRun` also enables it.
                         type: boolean
                       maxSchemaVersions:
                         description: |-
@@ -2531,8 +2510,7 @@ spec:
                           `into_existing` only. When an original ID or version is held by a
                           different schema, register the schema normally (new ID) and rewrite
                           the schema IDs in the restored Confluent wire-format records
-                          (`restore.rewrite_schema_ids`, limited to the restored topics unless
-                          `restore.schema_id_rewrite_topics` is set). Off (strict): any such
+                          in the selected topics. Off (strict): any such
                           conflict fails the restore before the target is changed.
                         type: boolean
                       strategy:

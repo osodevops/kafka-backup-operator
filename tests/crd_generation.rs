@@ -120,6 +120,12 @@ fn generated_crd_schemas_avoid_unsupported_kubernetes_keywords() {
             50
         );
         if kind == "KafkaBackup" {
+            for field in ["schemaRegistry", "apicurioRegistry"] {
+                let interval =
+                    &spec[field]["properties"]["backupOptions"]["properties"]["snapshotInterval"];
+                assert_eq!(interval["type"], "string", "{field}.snapshotInterval");
+                assert!(interval.get("properties").is_none());
+            }
             assert_eq!(
                 apicurio["backupOptions"]["properties"]["includeExport"]["default"],
                 true

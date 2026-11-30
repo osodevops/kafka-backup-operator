@@ -33,6 +33,7 @@ serde-saphyr = { version = "2.2.0", default-features = false, features = ["seria
 chrono = { version = "0.4.45", features = ["serde"] }
 schemars = { version = "1.2.3", features = ["chrono04"] }
 cron = "0.17.0"
+humantime = "2"
 
 # Logging & Tracing
 tracing = "0.1.44"

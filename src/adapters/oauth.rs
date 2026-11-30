@@ -30,8 +30,8 @@ pub struct OauthSpec {
     pub cache: CacheConfig,
 }
 
-/// `source.security.oauth` / `target.security.oauth`: which provider a
-/// cluster authenticates with, and the SASL extensions sent with its tokens.
+/// `spec.kafkaCluster.oauth`: the provider for broker authentication and
+/// the SASL extensions sent with its tokens.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OauthClusterBinding {

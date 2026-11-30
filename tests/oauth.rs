@@ -90,7 +90,12 @@ fn providers(root: &Path) -> Value {
                 "clientSecretFilePath": "/outside/secret"
             }
         },
-        "cache": {"refresh_fraction": 0.65, "clock_skew": "7s"}
+        "cache": {
+            "refresh_fraction": 0.65,
+            "refresh_before_expiry": "1m 500ms",
+            "clock_skew": "7s",
+            "min_refresh_interval": "250ms"
+        }
     })
 }
 
@@ -247,6 +252,14 @@ async fn mounted_broker_auth_reaches_all_five_client_paths_and_registry_bindings
     assert_eq!(provider.extra_params["resource"], "events");
     assert_eq!(config.cache.refresh_fraction, Some(0.65));
     assert_eq!(config.cache.clock_skew.unwrap().as_secs(), 7);
+    assert_eq!(
+        config.cache.refresh_before_expiry.unwrap(),
+        std::time::Duration::from_millis(60_500)
+    );
+    assert_eq!(
+        config.cache.min_refresh_interval.unwrap(),
+        std::time::Duration::from_millis(250)
+    );
     for registry_provider in ["broker", "registry"] {
         let restore = KafkaRestore::new(
             "test",

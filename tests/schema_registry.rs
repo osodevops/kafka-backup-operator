@@ -94,7 +94,7 @@ async fn apicurio_backup_uses_mounted_credentials_and_core_settings() {
                 "groups": ["orders-*"],
                 "excludeArtifacts": ["scratch"],
                 "includeExport": false,
-                "snapshotInterval": {"secs": 42, "nanos": 0}
+                "snapshotInterval": "42s"
             }
         }
     });
@@ -218,7 +218,7 @@ async fn schema_registry_backup_options_reach_core() {
                 "includeVersions": "latest",
                 "includeReferences": false,
                 "failOnPartial": true,
-                "snapshotInterval": {"secs": 42, "nanos": 123}
+                "snapshotInterval": "42s 123ns"
             }
         }
     }))
@@ -264,6 +264,101 @@ async fn schema_registry_backup_option_defaults_reach_core() {
         assert!(options.include_references);
         assert!(!options.fail_on_partial);
         assert!(options.snapshot_interval.is_none());
+    }
+}
+
+#[tokio::test]
+async fn registry_snapshot_duration_strings_round_trip_and_reach_core() {
+    use std::time::Duration;
+
+    for field in ["schemaRegistry", "apicurioRegistry"] {
+        for (text, expected) in [
+            ("15m", Duration::from_secs(900)),
+            ("1h 30m", Duration::from_secs(5400)),
+            ("500ms", Duration::from_millis(500)),
+            ("42s 123ns", Duration::new(42, 123)),
+        ] {
+            let spec = backup_spec(json!({
+                field: {
+                    "url": "https://registry.example",
+                    "backupOptions": {"snapshotInterval": text}
+                }
+            }))
+            .unwrap();
+            let encoded = serde_json::to_value(&spec).unwrap();
+            assert!(encoded[field]["backupOptions"]["snapshotInterval"].is_string());
+            let decoded: KafkaBackupSpec = serde_json::from_value(encoded.clone()).unwrap();
+            assert_eq!(serde_json::to_value(decoded).unwrap(), encoded);
+
+            let config = core_backup(&resolved_backup(encoded).await);
+            let actual = if field == "schemaRegistry" {
+                config
+                    .schema_registry
+                    .unwrap()
+                    .backup_options()
+                    .snapshot_interval
+            } else {
+                config
+                    .apicurio_registry
+                    .unwrap()
+                    .backup_options()
+                    .snapshot_interval
+            };
+            assert_eq!(actual, Some(expected), "{field}: {text}");
+        }
+        for interval in [None, Some(json!(null))] {
+            let mut options = json!({});
+            if let Some(interval) = interval {
+                options["snapshotInterval"] = interval;
+            }
+            let spec =
+                json!({field: {"url": "https://registry.example", "backupOptions": options}});
+            let encoded = serde_json::to_value(backup_spec(spec).unwrap()).unwrap();
+            assert!(encoded[field]["backupOptions"]
+                .get("snapshotInterval")
+                .is_none());
+            let config = core_backup(&resolved_backup(encoded).await);
+            let cadence = if field == "schemaRegistry" {
+                config
+                    .schema_registry
+                    .unwrap()
+                    .backup_options()
+                    .snapshot_interval_or_default()
+            } else {
+                config
+                    .apicurio_registry
+                    .unwrap()
+                    .backup_options()
+                    .snapshot_interval_or_default()
+            };
+            assert_eq!(cadence, Duration::from_secs(900), "{field}");
+        }
+    }
+}
+
+#[test]
+fn registry_snapshot_intervals_reject_nonpositive_or_non_string_durations() {
+    for field in ["schemaRegistry", "apicurioRegistry"] {
+        for invalid in [
+            json!("0s"),
+            json!("-1s"),
+            json!(""),
+            json!("not a duration"),
+            json!("18446744073709551616s"),
+            json!({"secs": 900, "nanos": 0}),
+            json!(900),
+        ] {
+            assert!(
+                backup_spec(json!({
+                    field: {
+                        "url": "https://registry.example",
+                        "backupOptions": {"snapshotInterval": invalid}
+                    }
+                }))
+                .is_err(),
+                "{field} accepted {invalid}"
+            );
+        }
     }
 }
 

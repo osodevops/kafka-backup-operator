@@ -3,6 +3,7 @@
 pub(crate) mod apicurio_registry;
 mod backup_config;
 mod core_integration;
+pub(crate) mod duration;
 mod evidence;
 mod oauth;
 mod restore_config;

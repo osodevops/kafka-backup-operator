@@ -326,7 +326,7 @@ pub struct SchemaRegistryRestoreConfig {
     pub restore_options: Option<SchemaRegistryRestoreOptions>,
 }
 
-/// `schema_registry.tls`.
+/// TLS settings for a registry connection.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SchemaRegistryTls {
@@ -335,7 +335,7 @@ pub struct SchemaRegistryTls {
     pub ca_cert: Option<String>,
 }
 
-/// `schema_registry.connection`.
+/// Confluent Schema Registry request settings (wire names use snake_case).
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SchemaRegistryConnectionConfig {
@@ -390,9 +390,7 @@ impl Default for SchemaRegistryConnectionConfig {
 // which the trait is being implemented must be defined in the same crate as
 // the impl. More info on the orphan rule:
 // https://doc.rust-lang.org/reference/items/implementations.html#orphan-rules
-/// `schema_registry.restore`. The registry in `schema_registry.url` is the
-/// target. `restore` and `three-phase-restore` restore it before the
-/// records; `restore --schema-only` restores only the registry.
+/// Options for restoring schemas into `spec.schemaRegistry.url` before Kafka records.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct SchemaRegistryRestoreOptions {
@@ -403,8 +401,7 @@ pub struct SchemaRegistryRestoreOptions {
     /// `into_existing` only. When an original ID or version is held by a
     /// different schema, register the schema normally (new ID) and rewrite
     /// the schema IDs in the restored Confluent wire-format records
-    /// (`restore.rewrite_schema_ids`, limited to the restored topics unless
-    /// `restore.schema_id_rewrite_topics` is set). Off (strict): any such
+    /// in the selected topics. Off (strict): any such
     /// conflict fails the restore before the target is changed.
     #[serde(default)]
     pub rewrite_ids: bool,
@@ -439,8 +436,8 @@ pub struct SchemaRegistryRestoreOptions {
     #[serde(default)]
     pub subject_mapping: std::collections::HashMap<String, String>,
 
-    /// Plan only: report what would be registered, skipped, rewritten or in
-    /// conflict, and change nothing. `restore.dry_run` implies it.
+    /// Validate the whole restore without writing schemas or Kafka records.
+    /// This does not plan against the live registry. `spec.dryRun` also enables it.
     #[serde(default)]
     pub dry_run: bool,
 }
@@ -462,7 +459,7 @@ pub enum SchemaRestoreStrategy {
     /// environment). Per version: the same ID with an identical schema is
     /// skipped; a free ID and version is registered under subject-level
     /// IMPORT mode; an ID or version held by a different schema is a
-    /// conflict (strict: the restore fails before any change; `rewrite_ids`:
+    /// conflict (strict: the restore fails before any change; `rewriteIds`:
     /// registered with a new ID). Never overwrites a version.
     IntoExisting,
 }

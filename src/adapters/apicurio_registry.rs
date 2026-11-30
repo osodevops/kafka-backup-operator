@@ -152,6 +152,14 @@ pub struct ApicurioBackupOptionsSpec {
     pub include_references: bool,
     #[serde(default)]
     pub fail_on_partial: bool,
+    /// Positive snapshot cadence for `spec.continuous: true`, such as `15m` or `500ms`.
+    /// Defaults to 15 minutes; one-shot backups snapshot once.
+    #[serde(
+        default,
+        with = "super::duration",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "Option<String>")]
     pub snapshot_interval: Option<Duration>,
 }
 
