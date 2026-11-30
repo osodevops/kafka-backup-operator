@@ -526,9 +526,12 @@ spec:
       schema-registry-oidc:
         type: azure_workload_identity
         scope: api://<api app id>/.default
-        clientId: /etc/kafka-backup-operator/registry/data/azure-client-id
+        clientId: <Azure application client ID>
         tokenFile: /etc/kafka-backup-operator/registry/data/azure-token
 ```
+
+The `schemaRegistry` block in this example is available on `KafkaBackup` and
+`KafkaRestore` only; the broker OAuth settings apply to all five resource kinds.
 
 For non-OAuth broker authentication, omit `spec.kafkaCluster.oauth`.
 `SASL_SSL` selects OAuth only when a binding is supplied. `OAUTHBEARER` is a
@@ -540,7 +543,24 @@ through `caSecret` or `tlsSecret`.
 If an older CRD rejects a non-OAuth resource with `spec.kafkaCluster.oauth:
 Required value`, sync the updated CRDs before retrying the resource apply.
 
-Use either `tokenEndpointUrl` or `issuer`. Mount both OIDC credential files
+Each named entry in `spec.oauth.providers` requires an explicit `type`.
+Existing client-credentials configurations without it must add
+`type: oidc_client_credentials`.
+
+| Provider type | Configuration |
+| --- | --- |
+| `oidc_client_credentials` | Exactly one of `tokenEndpointUrl` or `issuer`, plus `clientIdFilePath` and `clientSecretFilePath`. Optional `clientAuth` (`basic`, the default, or `post`), `scope`, `audience`, `extraParams`, `caCert`, and `allowInsecureHttp`. |
+| `azure_managed_identity` | `resource` or `scope`; optional literal `clientId` for a user-assigned identity and `endpoint` to override IMDS. Omitting `clientId` selects the system-assigned identity. |
+| `azure_workload_identity` | `scope`; optional literal `tenantId`, literal `clientId`, `tokenFile`, and `authorityHost`. Omitted values use `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_FEDERATED_TOKEN_FILE`, and `AZURE_AUTHORITY_HOST` respectively; the authority otherwise defaults to `https://login.microsoftonline.com/`. |
+| `file` | `path` to an externally refreshed token file; optional `expiresAtFile` containing RFC 3339 or Unix expiry seconds. Without it, core uses the JWT `exp` claim when available. |
+| `static` | A fixed `token`, for tests only. It never refreshes; do not use production tokens in CRDs. |
+
+Azure `clientId` and `tenantId` are ID values, not file paths. `tokenFile` is the
+mounted federated-token file. Explicit credential/token file paths must be
+absolute paths inside the operator pod and are used without prefixing.
+Only fields belonging to the selected provider type are accepted.
+
+For `oidc_client_credentials`, use either `tokenEndpointUrl` or `issuer`. Mount both OIDC credential files
 read-only and specify their full paths inside the operator pod. The directory
 in the example is not required. A backup or restore can select different providers
 for Kafka and Schema Registry, or use the same name to share a token cache.

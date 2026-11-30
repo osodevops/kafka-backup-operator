@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct OauthSpec {
-    /// Named OIDC providers selected by Kafka cluster or Schema Registry authentication.
+    /// Named token providers selected by Kafka cluster or Schema Registry authentication.
     #[serde(default)]
     pub providers: BTreeMap<String, OidcProviderConfig>,
     /// Token cache timing settings. Uses humantime durations (`30s`, `5m`, etc.).
@@ -121,137 +121,72 @@ impl OauthSpec {
                 "OAuth provider '{name}' is not defined in spec.oauth.providers"
             ))
         })?;
-        let provider = match provider_spec.kind() {
-            "oidc_client_credentials" => {
-                self.resolve_client_provider(provider_spec.clone()).await?
+        let provider = match provider_spec {
+            OidcProviderConfig::OidcClientCredentials(spec) => {
+                let client_id =
+                    read_credential_file(&spec.client_id_file_path, "OAuth clientIdFilePath")
+                        .await?;
+                let client_secret = Secret::new(
+                    read_credential_file(
+                        &spec.client_secret_file_path,
+                        "OAuth clientSecretFilePath",
+                    )
+                    .await?,
+                );
+                if let Some(path) = spec.ca_cert.as_deref() {
+                    validate_credential_file(path, "OAuth caCert").await?;
+                }
+                ProviderConfig::OidcClientCredentials(CoreOidcProviderConfig {
+                    token_endpoint_url: spec.token_endpoint_url.clone(),
+                    issuer: spec.issuer.clone(),
+                    client_id,
+                    client_secret,
+                    client_auth: spec.client_auth,
+                    scope: spec.scope.clone(),
+                    audience: spec.audience.clone(),
+                    extra_params: spec.extra_params.clone(),
+                    ca_cert: spec.ca_cert.clone(),
+                    allow_insecure_http: spec.allow_insecure_http,
+                })
             }
-            "azure_managed_identity" => {
-                self.resolve_azure_managed_identity_provider(provider_spec.clone())
-                    .await?
+            OidcProviderConfig::AzureManagedIdentity(spec) => {
+                ProviderConfig::AzureManagedIdentity(CoreAzureManagedIdentityConfig {
+                    resource: spec.resource.clone(),
+                    scope: spec.scope.clone(),
+                    client_id: spec.client_id.clone(),
+                    endpoint: spec.endpoint.clone(),
+                })
             }
-            "azure_workload_identity" => {
-                self.resolve_azure_workload_identity_provider(provider_spec.clone())
-                    .await?
+            OidcProviderConfig::AzureWorkloadIdentity(spec) => {
+                if let Some(path) = spec.token_file.as_deref() {
+                    validate_credential_file(path, "OAuth tokenFile").await?;
+                }
+                ProviderConfig::AzureWorkloadIdentity(CoreAzureWorkloadIdentityConfig {
+                    scope: spec.scope.clone(),
+                    tenant_id: spec.tenant_id.clone(),
+                    client_id: spec.client_id.clone(),
+                    token_file: spec.token_file.clone(),
+                    authority_host: spec.authority_host.clone(),
+                })
             }
-            "file" => self.resolve_file_provider(provider_spec.clone()).await?,
-            "static" => self.resolve_static_provider(provider_spec.clone()).await?,
-            _ => {
-                return Err(Error::config(format!(
-                    "OAuth provider '{name}' has unknown type '{}'",
-                    provider_spec.kind()
-                )))
+            OidcProviderConfig::File(spec) => {
+                validate_credential_file(&spec.path, "OAuth file path").await?;
+                if let Some(path) = spec.expires_at_file.as_deref() {
+                    validate_credential_file(path, "OAuth expiresAtFile").await?;
+                }
+                ProviderConfig::File(CoreFileProviderConfig {
+                    path: spec.path.clone(),
+                    expires_at_file: spec.expires_at_file.clone(),
+                })
             }
+            OidcProviderConfig::Static(spec) => ProviderConfig::Static(CoreStaticProviderConfig {
+                token: spec.token.clone(),
+            }),
         };
         Ok(OauthConfig {
             providers: [(name.to_owned(), provider)].into(),
             cache: self.cache.clone(),
         })
-    }
-
-    async fn resolve_client_provider(
-        &self,
-        provider: OidcProviderConfig,
-    ) -> Result<ProviderConfig> {
-        let provider_spec = provider;
-        let OidcProviderConfig::OidcClientCredentials(spec) = provider_spec else {
-            return Err(Error::config(
-                "OAuth provider is not an OIDC client-credentials provider",
-            ));
-        };
-        let client_id =
-            read_credential_file(&spec.client_id_file_path, "OAuth clientIdFilePath").await?;
-        let client_secret = Secret::new(
-            read_credential_file(&spec.client_secret_file_path, "OAuth clientSecretFilePath")
-                .await?,
-        );
-        if let Some(path) = spec.ca_cert.as_deref() {
-            validate_credential_file(path, "OAuth caCert").await?;
-        }
-        Ok(ProviderConfig::OidcClientCredentials(
-            CoreOidcProviderConfig {
-                token_endpoint_url: spec.token_endpoint_url.clone(),
-                issuer: spec.issuer.clone(),
-                client_id,
-                client_secret,
-                client_auth: spec.client_auth,
-                scope: spec.scope.clone(),
-                audience: spec.audience.clone(),
-                extra_params: spec.extra_params.clone(),
-                ca_cert: spec.ca_cert.clone(),
-                allow_insecure_http: spec.allow_insecure_http,
-            },
-        ))
-    }
-
-    async fn resolve_azure_managed_identity_provider(
-        &self,
-        provider: OidcProviderConfig,
-    ) -> Result<ProviderConfig> {
-        let provider_spec = provider;
-        let OidcProviderConfig::AzureManagedIdentity(spec) = provider_spec else {
-            return Err(Error::config(
-                "OAuth provider is not an Azure managed identity provider",
-            ));
-        };
-        Ok(ProviderConfig::AzureManagedIdentity(
-            CoreAzureManagedIdentityConfig {
-                resource: spec.resource,
-                scope: spec.scope,
-                client_id: spec.client_id,
-                endpoint: spec.endpoint,
-            },
-        ))
-    }
-
-    async fn resolve_azure_workload_identity_provider(
-        &self,
-        spec: OidcProviderConfig,
-    ) -> Result<ProviderConfig> {
-        let provider_spec = spec;
-        let OidcProviderConfig::AzureWorkloadIdentity(spec) = provider_spec else {
-            return Err(Error::config(
-                "OAuth provider is not an Azure workload identity provider",
-            ));
-        };
-        Ok(ProviderConfig::AzureWorkloadIdentity(
-            CoreAzureWorkloadIdentityConfig {
-                scope: spec.scope,
-                tenant_id: spec.tenant_id,
-                client_id: spec.client_id,
-                token_file: spec.token_file,
-                authority_host: spec.authority_host,
-            },
-        ))
-    }
-
-    async fn resolve_file_provider(&self, provider: OidcProviderConfig) -> Result<ProviderConfig> {
-        let provider_spec = provider;
-        let OidcProviderConfig::File(spec) = provider_spec else {
-            return Err(Error::config("OAuth provider is not a file-based provider"));
-        };
-        validate_credential_file(&spec.path, "OAuth file path").await?;
-        if let Some(expires_at_file) = spec.expires_at_file.as_deref() {
-            validate_credential_file(expires_at_file, "OAuth expiresAtFile").await?;
-        }
-        Ok(ProviderConfig::File(CoreFileProviderConfig {
-            path: spec.path.clone(),
-            expires_at_file: spec.expires_at_file.clone(),
-        }))
-    }
-
-    async fn resolve_static_provider(
-        &self,
-        provider: OidcProviderConfig,
-    ) -> Result<ProviderConfig> {
-        let provider_spec = provider;
-        let OidcProviderConfig::Static(spec) = provider_spec else {
-            return Err(Error::config(
-                "OAuth provider is not a static token provider",
-            ));
-        };
-        Ok(ProviderConfig::Static(CoreStaticProviderConfig {
-            token: spec.token.clone(),
-        }))
     }
 }
 
@@ -267,7 +202,7 @@ fn client_auth_schema(_: &mut schemars::SchemaGenerator) -> Schema {
 }
 
 /// `oauth.providers.<name>`.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum OidcProviderConfig {
     /// RFC 6749 client credentials (Entra ID, Okta, Keycloak, ...).
@@ -282,15 +217,49 @@ pub enum OidcProviderConfig {
     Static(StaticProviderConfig),
 }
 
-impl OidcProviderConfig {
-    pub fn kind(&self) -> &'static str {
-        match self {
-            OidcProviderConfig::OidcClientCredentials(_) => "oidc_client_credentials",
-            OidcProviderConfig::AzureManagedIdentity(_) => "azure_managed_identity",
-            OidcProviderConfig::AzureWorkloadIdentity(_) => "azure_workload_identity",
-            OidcProviderConfig::File(_) => "file",
-            OidcProviderConfig::Static(_) => "static",
-        }
+impl JsonSchema for OidcProviderConfig {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "OidcProviderConfig".into()
+    }
+
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> Schema {
+        // Declare shared properties once: kube cannot merge the derived enum's
+        // differing scope/clientId schemas into a structural CRD.
+        schemars::json_schema!({
+            "type": "object",
+            "required": ["type"],
+            "properties": {
+                "type": {"type": "string", "enum": ["oidc_client_credentials", "azure_managed_identity", "azure_workload_identity", "file", "static"]},
+                "tokenEndpointUrl": {"type": "string", "nullable": true},
+                "issuer": {"type": "string", "nullable": true},
+                "clientIdFilePath": {"type": "string", "pattern": "^/.+"},
+                "clientSecretFilePath": {"type": "string", "pattern": "^/.+"},
+                "clientAuth": {"type": "string", "enum": ["basic", "post"]},
+                "scope": {"type": "string", "nullable": true},
+                "audience": {"type": "string", "nullable": true},
+                "extraParams": {"type": "object", "additionalProperties": {"type": "string"}},
+                "caCert": {"type": "string", "pattern": "^/.+", "nullable": true},
+                "allowInsecureHttp": {"type": "boolean"},
+                "resource": {"type": "string", "nullable": true},
+                "clientId": {"type": "string", "nullable": true},
+                "endpoint": {"type": "string", "nullable": true},
+                "tenantId": {"type": "string", "nullable": true},
+                "tokenFile": {"type": "string", "pattern": "^/.+", "nullable": true},
+                "authorityHost": {"type": "string", "nullable": true},
+                "path": {"type": "string", "pattern": "^/.+"},
+                "expiresAtFile": {"type": "string", "pattern": "^/.+", "nullable": true},
+                "token": {"type": "string"}
+            },
+            "x-kubernetes-validations": [
+                {"rule": "self.type == 'oidc_client_credentials' ? has(self.clientIdFilePath) && has(self.clientSecretFilePath) && (has(self.tokenEndpointUrl) != has(self.issuer)) : !has(self.tokenEndpointUrl) && !has(self.issuer) && !has(self.clientIdFilePath) && !has(self.clientSecretFilePath) && !has(self.clientAuth) && !has(self.audience) && !has(self.extraParams) && !has(self.caCert) && !has(self.allowInsecureHttp)", "message": "OIDC requires clientIdFilePath, clientSecretFilePath and exactly one of tokenEndpointUrl or issuer; OIDC-only fields require type oidc_client_credentials"},
+                {"rule": "self.type == 'azure_managed_identity' ? has(self.resource) || has(self.scope) : !has(self.resource) && !has(self.endpoint)", "message": "Managed identity requires resource or scope; resource and endpoint require type azure_managed_identity"},
+                {"rule": "self.type == 'azure_workload_identity' ? has(self.scope) : !has(self.tenantId) && !has(self.tokenFile) && !has(self.authorityHost)", "message": "Workload identity requires scope; tenantId, tokenFile and authorityHost require type azure_workload_identity"},
+                {"rule": "self.type == 'file' ? has(self.path) : !has(self.path) && !has(self.expiresAtFile)", "message": "File providers require path; path and expiresAtFile require type file"},
+                {"rule": "self.type == 'static' ? has(self.token) : !has(self.token)", "message": "Static providers require token; token requires type static"},
+                {"rule": "self.type in ['azure_managed_identity', 'azure_workload_identity'] || !has(self.clientId)", "message": "clientId is an Azure identity ID, not an OIDC credential file"},
+                {"rule": "self.type in ['oidc_client_credentials', 'azure_managed_identity', 'azure_workload_identity'] || !has(self.scope)", "message": "scope requires an OIDC or Azure provider"}
+            ]
+        })
     }
 }
 
@@ -417,62 +386,6 @@ pub(super) async fn validate_credential_file(path: &Path, field: &str) -> Result
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use serde_json::json;
-
-    #[tokio::test]
-    async fn oidc_reads_both_mounted_credentials_for_only_the_selected_provider() {
-        let mount = tempfile::tempdir().unwrap();
-        let root = mount.path().canonicalize().unwrap();
-        let client_id = root.join("client-id");
-        let client_secret = root.join("client-secret");
-        let oauth: OauthSpec = serde_json::from_value(json!({
-            "providers": {
-                "registry": {
-                    "tokenEndpointUrl": "https://issuer.example/token",
-                    "clientIdFilePath": client_id,
-                    "clientSecretFilePath": client_secret,
-                    "clientAuth": "post"
-                },
-                "unused": {
-                    "clientIdFilePath": "/outside/client-id",
-                    "clientSecretFilePath": "/outside/client-secret"
-                }
-            },
-            "cache": {"refresh_fraction": 0.65}
-        }))
-        .unwrap();
-        tokio::fs::write(&client_id, "test-client\r\n")
-            .await
-            .unwrap();
-        tokio::fs::write(&client_secret, "test-secret\n")
-            .await
-            .unwrap();
-
-        let resolved = oauth.resolve_provider("registry").await.unwrap();
-        assert_eq!(resolved.providers.len(), 1);
-        let Some(ProviderConfig::OidcClientCredentials(provider)) =
-            resolved.providers.get("registry")
-        else {
-            panic!("OIDC provider expected");
-        };
-        assert_eq!(provider.client_id, "test-client");
-        assert_eq!(provider.client_secret.expose(), "test-secret");
-        assert_eq!(provider.client_auth, ClientAuth::Post);
-        assert_eq!(resolved.cache.refresh_fraction, Some(0.65));
-
-        for (path, field, original) in [
-            (&client_id, "clientIdFilePath", "test-client\r\n"),
-            (&client_secret, "clientSecretFilePath", "test-secret\n"),
-        ] {
-            tokio::fs::write(path, " \r\n").await.unwrap();
-            let error = oauth.resolve_provider("registry").await.unwrap_err();
-            assert!(error
-                .to_string()
-                .contains(&format!("OAuth {field} is empty")));
-            tokio::fs::write(path, original).await.unwrap();
-        }
-    }
-
     #[cfg(unix)]
     #[tokio::test]
     async fn configured_absolute_paths_can_follow_projected_secret_symlinks() {

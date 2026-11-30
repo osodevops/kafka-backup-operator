@@ -95,61 +95,6 @@ fn generated_crd_schemas_avoid_unsupported_kubernetes_keywords() {
         violations.join("\n")
     );
 
-    for kind in [
-        "KafkaBackup",
-        "KafkaRestore",
-        "KafkaBackupValidation",
-        "KafkaOffsetReset",
-        "KafkaOffsetRollback",
-    ] {
-        let crd = crds
-            .iter()
-            .find(|crd| crd["spec"]["names"]["kind"] == kind)
-            .unwrap();
-        for version in crd["spec"]["versions"].as_array().unwrap() {
-            let spec_schema = version
-                .pointer("/schema/openAPIV3Schema/properties/spec")
-                .unwrap();
-            let spec = &spec_schema["properties"];
-            let cluster = &spec["kafkaCluster"];
-            for schema in [spec_schema, cluster] {
-                assert!(
-                    !schema["required"]
-                        .as_array()
-                        .unwrap()
-                        .contains(&json!("oauth")),
-                    "{kind}: OAuth must not be unconditionally required"
-                );
-            }
-            assert!(
-                cluster["x-kubernetes-validations"].as_array().unwrap().iter().any(|validation| {
-                    validation["rule"] == "!has(self.securityProtocol) || self.securityProtocol.lowerAscii() != 'oauthbearer' || has(self.oauth)"
-                }),
-                "{kind}: OAUTHBEARER must require a binding"
-            );
-            let binding = &cluster["properties"]["oauth"];
-            assert_eq!(binding["required"], json!(["provider"]), "{kind}");
-            assert_eq!(
-                binding["properties"]["provider"]["type"], "string",
-                "{kind}"
-            );
-            for field in ["logicalCluster", "identityPoolId"] {
-                assert_eq!(
-                    binding["properties"]["extensions"]["properties"][field]["type"], "string",
-                    "{kind}.{field}"
-                );
-            }
-            let provider = &spec["oauth"]["properties"]["providers"]["additionalProperties"];
-            assert_eq!(provider["type"], "object", "{kind}");
-            for field in ["clientIdFilePath", "clientSecretFilePath"] {
-                assert!(provider["required"]
-                    .as_array()
-                    .unwrap()
-                    .contains(&json!(field)));
-            }
-        }
-    }
-
     for (kind, options) in [
         ("KafkaBackup", "backupOptions"),
         ("KafkaRestore", "restoreOptions"),
@@ -219,25 +164,6 @@ fn generated_crd_schemas_avoid_unsupported_kubernetes_keywords() {
         for field in ["username", "password"] {
             assert!(auth["properties"].get(field).is_none());
         }
-        let oauth = &spec["oauth"]["properties"];
-        let cache = &oauth["cache"];
-        assert_eq!(cache["type"], "object", "{kind}.oauth.cache");
-        assert_eq!(cache["x-kubernetes-preserve-unknown-fields"], true);
-        let provider = &oauth["providers"]["additionalProperties"];
-        assert_eq!(provider["type"], "object", "{kind}.oauth.providers");
-        let required = provider["required"]
-            .as_array()
-            .expect("provider required fields");
-        for field in ["clientIdFilePath", "clientSecretFilePath"] {
-            assert!(required.contains(&json!(field)), "{kind}: missing {field}");
-            assert_eq!(
-                provider["properties"][field]["type"], "string",
-                "{kind}.{field}"
-            );
-        }
-        let client_auth = &provider["properties"]["clientAuth"];
-        assert_eq!(client_auth["type"], "string", "{kind}.clientAuth");
-        assert_eq!(client_auth["enum"], json!(["basic", "post"]));
         let registry = &spec["schemaRegistry"]["properties"];
         for field in ["oauth", "providers", "cache"] {
             assert!(

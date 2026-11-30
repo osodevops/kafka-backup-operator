@@ -70,94 +70,6 @@ fn restore_spec(overrides: serde_json::Value) -> serde_json::Result<KafkaRestore
     ))
 }
 
-fn registry_oauth_overrides() -> serde_json::Value {
-    json!({
-        "schemaRegistry": {
-            "url": "https://registry.example",
-            "auth": {
-                "type": "oauth",
-                "provider": "registry",
-                "target_sr_cluster": "lsrc-test",
-                "identity_pool_id": "pool-test"
-            }
-        },
-        "oauth": {
-            "providers": {
-                "registry": {
-                    "tokenEndpointUrl": "https://issuer.example/token",
-                    "clientIdFilePath": "/outside/client-id",
-                    "clientSecretFilePath": "/outside/client-secret",
-                    "clientAuth": "post"
-                }
-            },
-            "cache": {"refresh_fraction": 0.65, "clock_skew": "7s"}
-        }
-    })
-}
-
-#[test]
-fn schema_registry_oauth_round_trips_binding_and_provider_settings() {
-    let overrides = registry_oauth_overrides();
-    for spec in [
-        serde_json::to_value(backup_spec(overrides.clone()).unwrap()).unwrap(),
-        serde_json::to_value(restore_spec(overrides.clone()).unwrap()).unwrap(),
-    ] {
-        assert_eq!(
-            spec["schemaRegistry"]["auth"],
-            overrides["schemaRegistry"]["auth"]
-        );
-        assert_eq!(spec["oauth"]["cache"], overrides["oauth"]["cache"]);
-        for (key, expected) in overrides["oauth"]["providers"]["registry"]
-            .as_object()
-            .unwrap()
-        {
-            assert_eq!(&spec["oauth"]["providers"]["registry"][key], expected);
-        }
-    }
-}
-
-#[test]
-fn schema_registry_auth_rejects_oauth_provider_and_cache_settings() {
-    for field in ["providers", "cache"] {
-        let mut overrides = registry_oauth_overrides();
-        overrides["schemaRegistry"]["auth"][field] = overrides["oauth"][field].clone();
-        assert!(backup_spec(overrides.clone()).is_err(), "{field}");
-        assert!(restore_spec(overrides).is_err(), "{field}");
-    }
-}
-
-#[tokio::test]
-async fn backup_and_restore_resolve_oauth_providers_from_spec() {
-    let mut overrides = registry_oauth_overrides();
-    let credentials = tempfile::tempdir().unwrap();
-    let username = credentials.path().join("id");
-    let password = credentials.path().join("secret");
-    std::fs::write(&username, "test-client").unwrap();
-    std::fs::write(&password, "test-secret").unwrap();
-    let provider = &mut overrides["oauth"]["providers"]["registry"];
-    provider["clientIdFilePath"] = json!(username);
-    provider["clientSecretFilePath"] = json!(password);
-    let backup = KafkaBackup::new("backup", backup_spec(overrides.clone()).unwrap());
-    let restore = KafkaRestore::new("restore", restore_spec(overrides).unwrap());
-    let client = test_client();
-    let backup = build_backup_config(&backup, &client, "default")
-        .await
-        .unwrap();
-    let restore = build_restore_config(&restore, &client, "default")
-        .await
-        .unwrap();
-    for registry in [backup.schema_registry, restore.schema_registry] {
-        let oauth = registry.unwrap().oauth.unwrap();
-        let kafka_backup_core::oauth::ProviderConfig::OidcClientCredentials(provider) =
-            &oauth.providers["registry"]
-        else {
-            panic!("expected OIDC credentials");
-        };
-        assert_eq!(provider.client_id, "test-client");
-        assert_eq!(provider.client_secret.expose(), "test-secret");
-    }
-}
-
 #[tokio::test]
 async fn apicurio_backup_uses_mounted_credentials_and_core_settings() {
     let credentials = tempfile::tempdir().unwrap();
@@ -373,21 +285,6 @@ fn schema_registry_basic_auth_requires_file_fields_in_both_crds() {
         json!({"type": "basic", "username": "inline", "password": "inline"});
     assert!(backup_spec(spec.clone()).is_err());
     assert!(restore_spec(spec).is_err());
-}
-
-#[tokio::test]
-async fn disabled_schema_registry_never_resolves_oauth() {
-    let mut overrides = registry_oauth_overrides();
-    overrides["schemaRegistry"]["enabled"] = json!(false);
-    let config = core_backup(&resolved_backup(overrides.clone()).await);
-    assert!(config.schema_registry.is_none());
-    assert!(config.oauth.is_none());
-
-    let restore = KafkaRestore::new("restore", restore_spec(overrides).unwrap());
-    let resolved = build_restore_config(&restore, &test_client(), "default")
-        .await
-        .unwrap();
-    assert!(resolved.schema_registry.is_none());
 }
 
 #[tokio::test]

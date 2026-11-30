@@ -515,59 +515,105 @@ spec:
                     additionalProperties:
                       properties:
                         allowInsecureHttp:
-                          default: false
-                          description: |-
-                            Allow `http://` to a non-loopback host. Client secrets then travel in
-                            clear text; for isolated test networks only.
                           type: boolean
                         audience:
-                          description: Sent as the `audience` parameter (Okta, Auth0). Entra uses `scope`.
+                          nullable: true
+                          type: string
+                        authorityHost:
                           nullable: true
                           type: string
                         caCert:
-                          description: Extra CA certificate (PEM) for a private identity provider.
                           nullable: true
+                          pattern: ^/.+
                           type: string
                         clientAuth:
-                          default: basic
-                          description: "`basic` (default) or `post` client authentication."
                           enum:
                           - basic
                           - post
                           type: string
+                        clientId:
+                          nullable: true
+                          type: string
                         clientIdFilePath:
-                          description: Path to the file containing the client ID.
+                          pattern: ^/.+
                           type: string
                         clientSecretFilePath:
-                          description: Path to the file containing the client secret.
+                          pattern: ^/.+
+                          type: string
+                        endpoint:
+                          nullable: true
+                          type: string
+                        expiresAtFile:
+                          nullable: true
+                          pattern: ^/.+
                           type: string
                         extraParams:
                           additionalProperties:
                             type: string
-                          default: {}
-                          description: Extra form parameters for the token request.
                           type: object
                         issuer:
-                          description: >-
-                            OIDC issuer; the token endpoint is discovered from
-                            `{issuer}/.well-known/openid-configuration`.
+                          nullable: true
+                          type: string
+                        path:
+                          pattern: ^/.+
+                          type: string
+                        resource:
                           nullable: true
                           type: string
                         scope:
-                          description: OAuth scope to request. Optional.
                           nullable: true
+                          type: string
+                        tenantId:
+                          nullable: true
+                          type: string
+                        token:
                           type: string
                         tokenEndpointUrl:
-                          description: The token endpoint. Set exactly one of `tokenEndpointUrl` and `issuer`.
                           nullable: true
                           type: string
+                        tokenFile:
+                          nullable: true
+                          pattern: ^/.+
+                          type: string
+                        type:
+                          enum:
+                          - oidc_client_credentials
+                          - azure_managed_identity
+                          - azure_workload_identity
+                          - file
+                          - static
+                          type: string
                       required:
-                      - clientIdFilePath
-                      - clientSecretFilePath
+                      - type
                       type: object
+                      x-kubernetes-validations:
+                      - message: >-
+                          OIDC requires clientIdFilePath, clientSecretFilePath and exactly one of
+                          tokenEndpointUrl or issuer; OIDC-only fields require type oidc_client_credentials
+                        rule: "self.type == 'oidc_client_credentials' ? has(self.clientIdFilePath) && has(self.clientSecretFilePath) && (has(self.tokenEndpointUrl) != has(self.issuer)) : !has(self.tokenEndpointUrl) && !has(self.issuer) && !has(self.clientIdFilePath) && !has(self.clientSecretFilePath) && !has(self.clientAuth) && !has(self.audience) && !has(self.extraParams) && !has(self.caCert) && !has(self.allowInsecureHttp)"
+                      - message: >-
+                          Managed identity requires resource or scope; resource and endpoint require type
+                          azure_managed_identity
+                        rule: "self.type == 'azure_managed_identity' ? has(self.resource) || has(self.scope) : !has(self.resource) && !has(self.endpoint)"
+                      - message: >-
+                          Workload identity requires scope; tenantId, tokenFile and authorityHost require
+                          type azure_workload_identity
+                        rule: "self.type == 'azure_workload_identity' ? has(self.scope) : !has(self.tenantId) && !has(self.tokenFile) && !has(self.authorityHost)"
+                      - message: File providers require path; path and expiresAtFile require type file
+                        rule: "self.type == 'file' ? has(self.path) : !has(self.path) && !has(self.expiresAtFile)"
+                      - message: Static providers require token; token requires type static
+                        rule: "self.type == 'static' ? has(self.token) : !has(self.token)"
+                      - message: clientId is an Azure identity ID, not an OIDC credential file
+                        rule: >-
+                          self.type in ['azure_managed_identity', 'azure_workload_identity'] ||
+                          !has(self.clientId)
+                      - message: scope requires an OIDC or Azure provider
+                        rule: >-
+                          self.type in ['oidc_client_credentials', 'azure_managed_identity',
+                          'azure_workload_identity'] || !has(self.scope)
                     default: {}
                     description: >-
-                      Named OIDC providers selected by Kafka cluster or Schema Registry
+                      Named token providers selected by Kafka cluster or Schema Registry
                       authentication.
                     type: object
                 type: object
@@ -1861,59 +1907,105 @@ spec:
                     additionalProperties:
                       properties:
                         allowInsecureHttp:
-                          default: false
-                          description: |-
-                            Allow `http://` to a non-loopback host. Client secrets then travel in
-                            clear text; for isolated test networks only.
                           type: boolean
                         audience:
-                          description: Sent as the `audience` parameter (Okta, Auth0). Entra uses `scope`.
+                          nullable: true
+                          type: string
+                        authorityHost:
                           nullable: true
                           type: string
                         caCert:
-                          description: Extra CA certificate (PEM) for a private identity provider.
                           nullable: true
+                          pattern: ^/.+
                           type: string
                         clientAuth:
-                          default: basic
-                          description: "`basic` (default) or `post` client authentication."
                           enum:
                           - basic
                           - post
                           type: string
+                        clientId:
+                          nullable: true
+                          type: string
                         clientIdFilePath:
-                          description: Path to the file containing the client ID.
+                          pattern: ^/.+
                           type: string
                         clientSecretFilePath:
-                          description: Path to the file containing the client secret.
+                          pattern: ^/.+
+                          type: string
+                        endpoint:
+                          nullable: true
+                          type: string
+                        expiresAtFile:
+                          nullable: true
+                          pattern: ^/.+
                           type: string
                         extraParams:
                           additionalProperties:
                             type: string
-                          default: {}
-                          description: Extra form parameters for the token request.
                           type: object
                         issuer:
-                          description: >-
-                            OIDC issuer; the token endpoint is discovered from
-                            `{issuer}/.well-known/openid-configuration`.
+                          nullable: true
+                          type: string
+                        path:
+                          pattern: ^/.+
+                          type: string
+                        resource:
                           nullable: true
                           type: string
                         scope:
-                          description: OAuth scope to request. Optional.
                           nullable: true
+                          type: string
+                        tenantId:
+                          nullable: true
+                          type: string
+                        token:
                           type: string
                         tokenEndpointUrl:
-                          description: The token endpoint. Set exactly one of `tokenEndpointUrl` and `issuer`.
                           nullable: true
                           type: string
+                        tokenFile:
+                          nullable: true
+                          pattern: ^/.+
+                          type: string
+                        type:
+                          enum:
+                          - oidc_client_credentials
+                          - azure_managed_identity
+                          - azure_workload_identity
+                          - file
+                          - static
+                          type: string
                       required:
-                      - clientIdFilePath
-                      - clientSecretFilePath
+                      - type
                       type: object
+                      x-kubernetes-validations:
+                      - message: >-
+                          OIDC requires clientIdFilePath, clientSecretFilePath and exactly one of
+                          tokenEndpointUrl or issuer; OIDC-only fields require type oidc_client_credentials
+                        rule: "self.type == 'oidc_client_credentials' ? has(self.clientIdFilePath) && has(self.clientSecretFilePath) && (has(self.tokenEndpointUrl) != has(self.issuer)) : !has(self.tokenEndpointUrl) && !has(self.issuer) && !has(self.clientIdFilePath) && !has(self.clientSecretFilePath) && !has(self.clientAuth) && !has(self.audience) && !has(self.extraParams) && !has(self.caCert) && !has(self.allowInsecureHttp)"
+                      - message: >-
+                          Managed identity requires resource or scope; resource and endpoint require type
+                          azure_managed_identity
+                        rule: "self.type == 'azure_managed_identity' ? has(self.resource) || has(self.scope) : !has(self.resource) && !has(self.endpoint)"
+                      - message: >-
+                          Workload identity requires scope; tenantId, tokenFile and authorityHost require
+                          type azure_workload_identity
+                        rule: "self.type == 'azure_workload_identity' ? has(self.scope) : !has(self.tenantId) && !has(self.tokenFile) && !has(self.authorityHost)"
+                      - message: File providers require path; path and expiresAtFile require type file
+                        rule: "self.type == 'file' ? has(self.path) : !has(self.path) && !has(self.expiresAtFile)"
+                      - message: Static providers require token; token requires type static
+                        rule: "self.type == 'static' ? has(self.token) : !has(self.token)"
+                      - message: clientId is an Azure identity ID, not an OIDC credential file
+                        rule: >-
+                          self.type in ['azure_managed_identity', 'azure_workload_identity'] ||
+                          !has(self.clientId)
+                      - message: scope requires an OIDC or Azure provider
+                        rule: >-
+                          self.type in ['oidc_client_credentials', 'azure_managed_identity',
+                          'azure_workload_identity'] || !has(self.scope)
                     default: {}
                     description: >-
-                      Named OIDC providers selected by Kafka cluster or Schema Registry
+                      Named token providers selected by Kafka cluster or Schema Registry
                       authentication.
                     type: object
                 type: object
@@ -2855,59 +2947,105 @@ spec:
                     additionalProperties:
                       properties:
                         allowInsecureHttp:
-                          default: false
-                          description: |-
-                            Allow `http://` to a non-loopback host. Client secrets then travel in
-                            clear text; for isolated test networks only.
                           type: boolean
                         audience:
-                          description: Sent as the `audience` parameter (Okta, Auth0). Entra uses `scope`.
+                          nullable: true
+                          type: string
+                        authorityHost:
                           nullable: true
                           type: string
                         caCert:
-                          description: Extra CA certificate (PEM) for a private identity provider.
                           nullable: true
+                          pattern: ^/.+
                           type: string
                         clientAuth:
-                          default: basic
-                          description: "`basic` (default) or `post` client authentication."
                           enum:
                           - basic
                           - post
                           type: string
+                        clientId:
+                          nullable: true
+                          type: string
                         clientIdFilePath:
-                          description: Path to the file containing the client ID.
+                          pattern: ^/.+
                           type: string
                         clientSecretFilePath:
-                          description: Path to the file containing the client secret.
+                          pattern: ^/.+
+                          type: string
+                        endpoint:
+                          nullable: true
+                          type: string
+                        expiresAtFile:
+                          nullable: true
+                          pattern: ^/.+
                           type: string
                         extraParams:
                           additionalProperties:
                             type: string
-                          default: {}
-                          description: Extra form parameters for the token request.
                           type: object
                         issuer:
-                          description: >-
-                            OIDC issuer; the token endpoint is discovered from
-                            `{issuer}/.well-known/openid-configuration`.
+                          nullable: true
+                          type: string
+                        path:
+                          pattern: ^/.+
+                          type: string
+                        resource:
                           nullable: true
                           type: string
                         scope:
-                          description: OAuth scope to request. Optional.
                           nullable: true
+                          type: string
+                        tenantId:
+                          nullable: true
+                          type: string
+                        token:
                           type: string
                         tokenEndpointUrl:
-                          description: The token endpoint. Set exactly one of `tokenEndpointUrl` and `issuer`.
                           nullable: true
                           type: string
+                        tokenFile:
+                          nullable: true
+                          pattern: ^/.+
+                          type: string
+                        type:
+                          enum:
+                          - oidc_client_credentials
+                          - azure_managed_identity
+                          - azure_workload_identity
+                          - file
+                          - static
+                          type: string
                       required:
-                      - clientIdFilePath
-                      - clientSecretFilePath
+                      - type
                       type: object
+                      x-kubernetes-validations:
+                      - message: >-
+                          OIDC requires clientIdFilePath, clientSecretFilePath and exactly one of
+                          tokenEndpointUrl or issuer; OIDC-only fields require type oidc_client_credentials
+                        rule: "self.type == 'oidc_client_credentials' ? has(self.clientIdFilePath) && has(self.clientSecretFilePath) && (has(self.tokenEndpointUrl) != has(self.issuer)) : !has(self.tokenEndpointUrl) && !has(self.issuer) && !has(self.clientIdFilePath) && !has(self.clientSecretFilePath) && !has(self.clientAuth) && !has(self.audience) && !has(self.extraParams) && !has(self.caCert) && !has(self.allowInsecureHttp)"
+                      - message: >-
+                          Managed identity requires resource or scope; resource and endpoint require type
+                          azure_managed_identity
+                        rule: "self.type == 'azure_managed_identity' ? has(self.resource) || has(self.scope) : !has(self.resource) && !has(self.endpoint)"
+                      - message: >-
+                          Workload identity requires scope; tenantId, tokenFile and authorityHost require
+                          type azure_workload_identity
+                        rule: "self.type == 'azure_workload_identity' ? has(self.scope) : !has(self.tenantId) && !has(self.tokenFile) && !has(self.authorityHost)"
+                      - message: File providers require path; path and expiresAtFile require type file
+                        rule: "self.type == 'file' ? has(self.path) : !has(self.path) && !has(self.expiresAtFile)"
+                      - message: Static providers require token; token requires type static
+                        rule: "self.type == 'static' ? has(self.token) : !has(self.token)"
+                      - message: clientId is an Azure identity ID, not an OIDC credential file
+                        rule: >-
+                          self.type in ['azure_managed_identity', 'azure_workload_identity'] ||
+                          !has(self.clientId)
+                      - message: scope requires an OIDC or Azure provider
+                        rule: >-
+                          self.type in ['oidc_client_credentials', 'azure_managed_identity',
+                          'azure_workload_identity'] || !has(self.scope)
                     default: {}
                     description: >-
-                      Named OIDC providers selected by Kafka cluster or Schema Registry
+                      Named token providers selected by Kafka cluster or Schema Registry
                       authentication.
                     type: object
                 type: object
@@ -3302,59 +3440,105 @@ spec:
                     additionalProperties:
                       properties:
                         allowInsecureHttp:
-                          default: false
-                          description: |-
-                            Allow `http://` to a non-loopback host. Client secrets then travel in
-                            clear text; for isolated test networks only.
                           type: boolean
                         audience:
-                          description: Sent as the `audience` parameter (Okta, Auth0). Entra uses `scope`.
+                          nullable: true
+                          type: string
+                        authorityHost:
                           nullable: true
                           type: string
                         caCert:
-                          description: Extra CA certificate (PEM) for a private identity provider.
                           nullable: true
+                          pattern: ^/.+
                           type: string
                         clientAuth:
-                          default: basic
-                          description: "`basic` (default) or `post` client authentication."
                           enum:
                           - basic
                           - post
                           type: string
+                        clientId:
+                          nullable: true
+                          type: string
                         clientIdFilePath:
-                          description: Path to the file containing the client ID.
+                          pattern: ^/.+
                           type: string
                         clientSecretFilePath:
-                          description: Path to the file containing the client secret.
+                          pattern: ^/.+
+                          type: string
+                        endpoint:
+                          nullable: true
+                          type: string
+                        expiresAtFile:
+                          nullable: true
+                          pattern: ^/.+
                           type: string
                         extraParams:
                           additionalProperties:
                             type: string
-                          default: {}
-                          description: Extra form parameters for the token request.
                           type: object
                         issuer:
-                          description: >-
-                            OIDC issuer; the token endpoint is discovered from
-                            `{issuer}/.well-known/openid-configuration`.
+                          nullable: true
+                          type: string
+                        path:
+                          pattern: ^/.+
+                          type: string
+                        resource:
                           nullable: true
                           type: string
                         scope:
-                          description: OAuth scope to request. Optional.
                           nullable: true
+                          type: string
+                        tenantId:
+                          nullable: true
+                          type: string
+                        token:
                           type: string
                         tokenEndpointUrl:
-                          description: The token endpoint. Set exactly one of `tokenEndpointUrl` and `issuer`.
                           nullable: true
                           type: string
+                        tokenFile:
+                          nullable: true
+                          pattern: ^/.+
+                          type: string
+                        type:
+                          enum:
+                          - oidc_client_credentials
+                          - azure_managed_identity
+                          - azure_workload_identity
+                          - file
+                          - static
+                          type: string
                       required:
-                      - clientIdFilePath
-                      - clientSecretFilePath
+                      - type
                       type: object
+                      x-kubernetes-validations:
+                      - message: >-
+                          OIDC requires clientIdFilePath, clientSecretFilePath and exactly one of
+                          tokenEndpointUrl or issuer; OIDC-only fields require type oidc_client_credentials
+                        rule: "self.type == 'oidc_client_credentials' ? has(self.clientIdFilePath) && has(self.clientSecretFilePath) && (has(self.tokenEndpointUrl) != has(self.issuer)) : !has(self.tokenEndpointUrl) && !has(self.issuer) && !has(self.clientIdFilePath) && !has(self.clientSecretFilePath) && !has(self.clientAuth) && !has(self.audience) && !has(self.extraParams) && !has(self.caCert) && !has(self.allowInsecureHttp)"
+                      - message: >-
+                          Managed identity requires resource or scope; resource and endpoint require type
+                          azure_managed_identity
+                        rule: "self.type == 'azure_managed_identity' ? has(self.resource) || has(self.scope) : !has(self.resource) && !has(self.endpoint)"
+                      - message: >-
+                          Workload identity requires scope; tenantId, tokenFile and authorityHost require
+                          type azure_workload_identity
+                        rule: "self.type == 'azure_workload_identity' ? has(self.scope) : !has(self.tenantId) && !has(self.tokenFile) && !has(self.authorityHost)"
+                      - message: File providers require path; path and expiresAtFile require type file
+                        rule: "self.type == 'file' ? has(self.path) : !has(self.path) && !has(self.expiresAtFile)"
+                      - message: Static providers require token; token requires type static
+                        rule: "self.type == 'static' ? has(self.token) : !has(self.token)"
+                      - message: clientId is an Azure identity ID, not an OIDC credential file
+                        rule: >-
+                          self.type in ['azure_managed_identity', 'azure_workload_identity'] ||
+                          !has(self.clientId)
+                      - message: scope requires an OIDC or Azure provider
+                        rule: >-
+                          self.type in ['oidc_client_credentials', 'azure_managed_identity',
+                          'azure_workload_identity'] || !has(self.scope)
                     default: {}
                     description: >-
-                      Named OIDC providers selected by Kafka cluster or Schema Registry
+                      Named token providers selected by Kafka cluster or Schema Registry
                       authentication.
                     type: object
                 type: object
@@ -4347,59 +4531,105 @@ spec:
                     additionalProperties:
                       properties:
                         allowInsecureHttp:
-                          default: false
-                          description: |-
-                            Allow `http://` to a non-loopback host. Client secrets then travel in
-                            clear text; for isolated test networks only.
                           type: boolean
                         audience:
-                          description: Sent as the `audience` parameter (Okta, Auth0). Entra uses `scope`.
+                          nullable: true
+                          type: string
+                        authorityHost:
                           nullable: true
                           type: string
                         caCert:
-                          description: Extra CA certificate (PEM) for a private identity provider.
                           nullable: true
+                          pattern: ^/.+
                           type: string
                         clientAuth:
-                          default: basic
-                          description: "`basic` (default) or `post` client authentication."
                           enum:
                           - basic
                           - post
                           type: string
+                        clientId:
+                          nullable: true
+                          type: string
                         clientIdFilePath:
-                          description: Path to the file containing the client ID.
+                          pattern: ^/.+
                           type: string
                         clientSecretFilePath:
-                          description: Path to the file containing the client secret.
+                          pattern: ^/.+
+                          type: string
+                        endpoint:
+                          nullable: true
+                          type: string
+                        expiresAtFile:
+                          nullable: true
+                          pattern: ^/.+
                           type: string
                         extraParams:
                           additionalProperties:
                             type: string
-                          default: {}
-                          description: Extra form parameters for the token request.
                           type: object
                         issuer:
-                          description: >-
-                            OIDC issuer; the token endpoint is discovered from
-                            `{issuer}/.well-known/openid-configuration`.
+                          nullable: true
+                          type: string
+                        path:
+                          pattern: ^/.+
+                          type: string
+                        resource:
                           nullable: true
                           type: string
                         scope:
-                          description: OAuth scope to request. Optional.
                           nullable: true
+                          type: string
+                        tenantId:
+                          nullable: true
+                          type: string
+                        token:
                           type: string
                         tokenEndpointUrl:
-                          description: The token endpoint. Set exactly one of `tokenEndpointUrl` and `issuer`.
                           nullable: true
                           type: string
+                        tokenFile:
+                          nullable: true
+                          pattern: ^/.+
+                          type: string
+                        type:
+                          enum:
+                          - oidc_client_credentials
+                          - azure_managed_identity
+                          - azure_workload_identity
+                          - file
+                          - static
+                          type: string
                       required:
-                      - clientIdFilePath
-                      - clientSecretFilePath
+                      - type
                       type: object
+                      x-kubernetes-validations:
+                      - message: >-
+                          OIDC requires clientIdFilePath, clientSecretFilePath and exactly one of
+                          tokenEndpointUrl or issuer; OIDC-only fields require type oidc_client_credentials
+                        rule: "self.type == 'oidc_client_credentials' ? has(self.clientIdFilePath) && has(self.clientSecretFilePath) && (has(self.tokenEndpointUrl) != has(self.issuer)) : !has(self.tokenEndpointUrl) && !has(self.issuer) && !has(self.clientIdFilePath) && !has(self.clientSecretFilePath) && !has(self.clientAuth) && !has(self.audience) && !has(self.extraParams) && !has(self.caCert) && !has(self.allowInsecureHttp)"
+                      - message: >-
+                          Managed identity requires resource or scope; resource and endpoint require type
+                          azure_managed_identity
+                        rule: "self.type == 'azure_managed_identity' ? has(self.resource) || has(self.scope) : !has(self.resource) && !has(self.endpoint)"
+                      - message: >-
+                          Workload identity requires scope; tenantId, tokenFile and authorityHost require
+                          type azure_workload_identity
+                        rule: "self.type == 'azure_workload_identity' ? has(self.scope) : !has(self.tenantId) && !has(self.tokenFile) && !has(self.authorityHost)"
+                      - message: File providers require path; path and expiresAtFile require type file
+                        rule: "self.type == 'file' ? has(self.path) : !has(self.path) && !has(self.expiresAtFile)"
+                      - message: Static providers require token; token requires type static
+                        rule: "self.type == 'static' ? has(self.token) : !has(self.token)"
+                      - message: clientId is an Azure identity ID, not an OIDC credential file
+                        rule: >-
+                          self.type in ['azure_managed_identity', 'azure_workload_identity'] ||
+                          !has(self.clientId)
+                      - message: scope requires an OIDC or Azure provider
+                        rule: >-
+                          self.type in ['oidc_client_credentials', 'azure_managed_identity',
+                          'azure_workload_identity'] || !has(self.scope)
                     default: {}
                     description: >-
-                      Named OIDC providers selected by Kafka cluster or Schema Registry
+                      Named token providers selected by Kafka cluster or Schema Registry
                       authentication.
                     type: object
                 type: object

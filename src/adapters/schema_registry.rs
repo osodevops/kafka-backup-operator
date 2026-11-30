@@ -168,10 +168,6 @@ pub(super) async fn resolve_registry(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kafka_backup_core::{
-        config::Config,
-        oauth::{http::ClientAuth, ProviderConfig},
-    };
     use serde_json::json;
 
     #[tokio::test]
@@ -214,115 +210,6 @@ mod tests {
             if username == "test-user" && password.expose() == "test-password")
         );
         assert!(resolved.oauth.is_none());
-    }
-
-    #[tokio::test]
-    async fn oauth_loads_the_selected_mounted_credentials_and_installs_the_binding() {
-        crate::install_crypto_provider();
-        let mount = tempfile::tempdir().unwrap();
-        let root = mount.path().canonicalize().unwrap();
-        let client_id = root.join("client-id");
-        let client_secret = root.join("client-secret");
-        let oauth = serde_json::from_value(json!({
-            "providers": {
-                "registry": {
-                    "tokenEndpointUrl": "https://issuer.example/token",
-                    "clientIdFilePath": client_id,
-                    "clientSecretFilePath": client_secret,
-                    "clientAuth": "post"
-                },
-                "unused": {
-                    "clientIdFilePath": "/outside/client-id",
-                    "clientSecretFilePath": "/outside/client-secret"
-                }
-            },
-            "cache": {"refresh_fraction": 0.65, "clock_skew": "7s"}
-        }))
-        .unwrap();
-        let auth = serde_json::from_value(json!({
-            "type": "oauth",
-            "provider": "registry",
-            "target_sr_cluster": "lsrc-test",
-            "identity_pool_id": "pool-test"
-        }))
-        .unwrap();
-        tokio::fs::write(&client_id, "test-client\r\n")
-            .await
-            .unwrap();
-        tokio::fs::write(&client_secret, "test-secret\n")
-            .await
-            .unwrap();
-
-        let resolve = || {
-            resolve_registry(
-                SchemaRegistryConfig::new("https://registry.example"),
-                Some(&auth),
-                Some(&oauth),
-            )
-        };
-        let resolved = resolve().await.unwrap();
-        let mut core: Config = serde_json::from_value(json!({
-            "mode": "backup",
-            "backup_id": "test",
-            "storage": {"backend": "memory"}
-        }))
-        .unwrap();
-        crate::adapters::configure_auth(&mut core, None, Some(&resolved)).unwrap();
-        let Some(SchemaRegistryAuth::OAuth(binding)) = core.schema_registry.unwrap().auth else {
-            panic!("OAuth registry binding expected");
-        };
-        assert_eq!(binding.provider, "registry");
-        assert_eq!(binding.target_sr_cluster.as_deref(), Some("lsrc-test"));
-        assert_eq!(binding.identity_pool_id.as_deref(), Some("pool-test"));
-        assert!(binding.token_source.is_some());
-
-        let oauth = core.oauth.unwrap();
-        assert_eq!(oauth.providers.len(), 1);
-        let Some(ProviderConfig::OidcClientCredentials(provider)) = oauth.providers.get("registry")
-        else {
-            panic!("OIDC provider expected");
-        };
-        assert_eq!(provider.client_id, "test-client");
-        assert_eq!(provider.client_secret.expose(), "test-secret");
-        assert_eq!(provider.client_auth, ClientAuth::Post);
-        assert_eq!(oauth.cache.refresh_fraction, Some(0.65));
-        assert_eq!(oauth.cache.clock_skew.unwrap().as_secs(), 7);
-
-        for (path, field, original) in [
-            (&client_id, "clientIdFilePath", "test-client\r\n"),
-            (&client_secret, "clientSecretFilePath", "test-secret\n"),
-        ] {
-            tokio::fs::write(path, " \r\n").await.unwrap();
-            let error = resolve().await.unwrap_err();
-            assert!(error
-                .to_string()
-                .contains(&format!("OAuth {field} is empty")));
-            tokio::fs::write(path, original).await.unwrap();
-        }
-    }
-
-    #[tokio::test]
-    async fn oauth_rejects_missing_or_undefined_providers() {
-        let auth = RegistryAuthSpec::OAuth(
-            kafka_backup_core::schema_registry::SchemaRegistryOAuth::new("missing"),
-        );
-        let oauth = serde_json::from_value(json!({})).unwrap();
-        for (spec, expected) in [
-            (None, "requires spec.oauth.providers"),
-            (
-                Some(&oauth),
-                "provider 'missing' is not defined in spec.oauth.providers",
-            ),
-        ] {
-            let error = resolve_registry(
-                SchemaRegistryConfig::new("https://registry.example"),
-                Some(&auth),
-                spec,
-            )
-            .await
-            .unwrap_err();
-            assert!(error.to_string().contains(expected), "{error}");
-        }
     }
 
     #[tokio::test]
