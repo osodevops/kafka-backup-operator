@@ -107,10 +107,27 @@ fn generated_crd_schemas_avoid_unsupported_kubernetes_keywords() {
             .find(|crd| crd["spec"]["names"]["kind"] == kind)
             .unwrap();
         for version in crd["spec"]["versions"].as_array().unwrap() {
-            let spec = version
-                .pointer("/schema/openAPIV3Schema/properties/spec/properties")
+            let spec_schema = version
+                .pointer("/schema/openAPIV3Schema/properties/spec")
                 .unwrap();
-            let binding = &spec["kafkaCluster"]["properties"]["oauth"];
+            let spec = &spec_schema["properties"];
+            let cluster = &spec["kafkaCluster"];
+            for schema in [spec_schema, cluster] {
+                assert!(
+                    !schema["required"]
+                        .as_array()
+                        .unwrap()
+                        .contains(&json!("oauth")),
+                    "{kind}: OAuth must not be unconditionally required"
+                );
+            }
+            assert!(
+                cluster["x-kubernetes-validations"].as_array().unwrap().iter().any(|validation| {
+                    validation["rule"] == "!has(self.securityProtocol) || self.securityProtocol.lowerAscii() != 'oauthbearer' || has(self.oauth)"
+                }),
+                "{kind}: OAUTHBEARER must require a binding"
+            );
+            let binding = &cluster["properties"]["oauth"];
             assert_eq!(binding["required"], json!(["provider"]), "{kind}");
             assert_eq!(
                 binding["properties"]["provider"]["type"], "string",

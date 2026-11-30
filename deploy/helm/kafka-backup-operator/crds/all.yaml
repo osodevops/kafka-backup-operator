@@ -458,8 +458,10 @@ spec:
                     type: object
                 required:
                 - bootstrapServers
-                - oauth
                 type: object
+                x-kubernetes-validations:
+                - message: securityProtocol OAUTHBEARER requires kafkaCluster.oauth
+                  rule: "!has(self.securityProtocol) || self.securityProtocol.lowerAscii() != 'oauthbearer' || has(self.oauth)"
               metrics:
                 description: Metrics configuration
                 nullable: true
@@ -1843,8 +1845,10 @@ spec:
                     type: object
                 required:
                 - bootstrapServers
-                - oauth
                 type: object
+                x-kubernetes-validations:
+                - message: securityProtocol OAUTHBEARER requires kafkaCluster.oauth
+                  rule: "!has(self.securityProtocol) || self.securityProtocol.lowerAscii() != 'oauthbearer' || has(self.oauth)"
               oauth:
                 description: Named OAuth providers for use in auth configurations
                 nullable: true
@@ -2835,8 +2839,10 @@ spec:
                     type: object
                 required:
                 - bootstrapServers
-                - oauth
                 type: object
+                x-kubernetes-validations:
+                - message: securityProtocol OAUTHBEARER requires kafkaCluster.oauth
+                  rule: "!has(self.securityProtocol) || self.securityProtocol.lowerAscii() != 'oauthbearer' || has(self.oauth)"
               oauth:
                 description: Named OAuth providers for the target Kafka cluster
                 nullable: true
@@ -3280,8 +3286,10 @@ spec:
                     type: object
                 required:
                 - bootstrapServers
-                - oauth
                 type: object
+                x-kubernetes-validations:
+                - message: securityProtocol OAUTHBEARER requires kafkaCluster.oauth
+                  rule: "!has(self.securityProtocol) || self.securityProtocol.lowerAscii() != 'oauthbearer' || has(self.oauth)"
               oauth:
                 description: Named OAuth providers for the target Kafka cluster
                 nullable: true
@@ -4274,8 +4282,10 @@ spec:
                     type: object
                 required:
                 - bootstrapServers
-                - oauth
                 type: object
+                x-kubernetes-validations:
+                - message: securityProtocol OAUTHBEARER requires kafkaCluster.oauth
+                  rule: "!has(self.securityProtocol) || self.securityProtocol.lowerAscii() != 'oauthbearer' || has(self.oauth)"
               notifications:
                 description: Notification channels
                 nullable: true

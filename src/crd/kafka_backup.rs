@@ -177,6 +177,7 @@ fn default_poll_interval_ms() -> u64 {
 /// Kafka cluster connection specification
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(transform = broker_oauth_validation)]
 pub struct KafkaClusterSpec {
     /// Bootstrap servers
     pub bootstrap_servers: Vec<String>,
@@ -203,13 +204,23 @@ pub struct KafkaClusterSpec {
     /// with its tokens (Confluent Cloud's `logicalCluster` / `identityPoolId`). Required when
     /// `securityProtocol: OAUTHBEARER`, and supported with `SASL_SSL`.
     /// `provider` names a key of `spec.oauth.providers`.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(schema_with = "crate::adapters::broker_oauth_schema")]
     pub oauth: Option<OauthClusterBinding>,
 
     /// Kafka TCP connection tuning
     #[serde(skip_serializing_if = "Option::is_none")]
     pub connection: Option<KafkaConnectionSpec>,
+}
+
+fn broker_oauth_validation(schema: &mut schemars::Schema) {
+    schema.ensure_object().insert(
+        "x-kubernetes-validations".to_string(),
+        serde_json::json!([{
+            "rule": "!has(self.securityProtocol) || self.securityProtocol.lowerAscii() != 'oauthbearer' || has(self.oauth)",
+            "message": "securityProtocol OAUTHBEARER requires kafkaCluster.oauth"
+        }]),
+    );
 }
 
 fn default_security_protocol() -> String {

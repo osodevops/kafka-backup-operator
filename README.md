@@ -519,11 +519,15 @@ spec:
         clientSecretFilePath: /etc/kafka-backup-operator/registry/data/oidc-client-secret
 ```
 
-`SASL_SSL` with an OAuth binding selects `SASL`/`OAUTHBEARER`. `OAUTHBEARER` is also
-accepted as a TLS-only alias for `SASL_SSL` and requires the binding. Do not
+For non-OAuth broker authentication, omit `spec.kafkaCluster.oauth`.
+`SASL_SSL` selects OAuth only when a binding is supplied. `OAUTHBEARER` is a
+case-insensitive TLS-only alias for `SASL_SSL` and requires the binding. Do not
 combine broker OAuth with `saslSecret` or a plaintext protocol. The extensions
 are optional. Broker TLS uses public trust roots unless a custom CA is supplied
 through `caSecret` or `tlsSecret`.
+
+If an older CRD rejects a non-OAuth resource with `spec.kafkaCluster.oauth:
+Required value`, sync the updated CRDs before retrying the resource apply.
 
 Use either `tokenEndpointUrl` or `issuer`. Mount both OIDC credential files
 read-only and specify their full paths inside the operator pod. The directory
