@@ -207,7 +207,7 @@ mod tests {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Route {
     pub confluent: bool,
-    neutral: Option<(Provider, Provider)>,
+    pub neutral: Option<(Provider, Provider)>,
 }
 
 pub(super) fn route(config: &Config) -> Result<Route> {
@@ -276,6 +276,45 @@ fn restore_error(error: impl std::fmt::Display) -> Error {
     Error::core(format!(
         "Registry restore failed before Kafka replay: {error}"
     ))
+}
+
+pub(super) async fn preflight_kafka(config: &Config) -> Result<()> {
+    config
+        .validate()
+        .map_err(|error| restore_error(format!("Kafka preflight failed: {error}")))?;
+    let mut preflight = config.clone();
+    let options = preflight.restore.get_or_insert_with(Default::default);
+    options.dry_run = true;
+    // Always decode the archive before registry writes, but preserve an explicit
+    // opt-out from tracking-header/consumer-snapshot requirements.
+    if options.header_preflight == kafka_backup_core::config::HeaderPreflightMode::Skip {
+        options.reset_consumer_offsets = false;
+        options.auto_consumer_groups = false;
+    }
+    options.header_preflight = kafka_backup_core::config::HeaderPreflightMode::Full;
+    let report = RestoreEngine::new(preflight)
+        .map_err(|error| restore_error(format!("Kafka preflight failed: {error}")))?
+        .dry_run()
+        .await
+        .map_err(|error| restore_error(format!("Kafka preflight failed: {error}")))?;
+    for warning in &report.warnings {
+        tracing::warn!(backup_id = %config.backup_id, %warning, "Kafka preflight warning");
+    }
+    let mut errors = report.errors;
+    if let Some(headers) = report.header_preflight {
+        for error in headers.errors {
+            if !errors.contains(&error) {
+                errors.push(error);
+            }
+        }
+    }
+    if !report.valid || !errors.is_empty() {
+        return Err(restore_error(format!(
+            "Kafka preflight failed: {}",
+            errors.join("; ")
+        )));
+    }
+    Ok(())
 }
 
 pub(super) async fn prepare(config: &Config, route: &Route) -> Result<Option<Prepared>> {
@@ -353,22 +392,6 @@ pub(super) async fn prepare(config: &Config, route: &Route) -> Result<Option<Pre
         .preflight_records(&config.backup_id, options, topics)
         .await
         .map_err(restore_error)?;
-    let mut preflight = config.clone();
-    preflight
-        .restore
-        .get_or_insert_with(Default::default)
-        .dry_run = true;
-    let report = RestoreEngine::new(preflight)
-        .map_err(restore_error)?
-        .dry_run()
-        .await
-        .map_err(restore_error)?;
-    if !report.valid || !report.errors.is_empty() {
-        return Err(restore_error(format!(
-            "Kafka preflight failed: {}",
-            report.errors.join("; ")
-        )));
-    }
     Ok(Some(Prepared { engine, plan }))
 }
 
