@@ -26,6 +26,8 @@ use super::storage_config::{build_storage_config, ResolvedStorage};
 #[derive(Debug, Clone)]
 pub struct ResolvedRestoreConfig {
     pub schema_registry: Option<ResolvedRegistryConfig>,
+    pub apicurio_registry: Option<kafka_backup_core::apicurio_registry::ApicurioRegistryConfig>,
+    pub registry_restore: Option<kafka_backup_core::registry_restore::RestoreConfig>,
     /// Source backup location
     pub backup_source: ResolvedBackupSource,
     /// Target Kafka cluster
@@ -124,6 +126,10 @@ pub struct ResolvedOffsetResetConfig {
 pub fn restore_is_dry_run(spec: &KafkaRestoreSpec) -> bool {
     spec.dry_run
         || spec
+            .registry_restore
+            .as_ref()
+            .is_some_and(|options| options.dry_run)
+        || spec
             .schema_registry
             .as_ref()
             .filter(|s| s.enabled)
@@ -179,6 +185,10 @@ pub async fn build_restore_config(
     )
     .await?;
     let schema_registry = resolve_restore_registry(&restore.spec).await?;
+    let apicurio_registry =
+        super::apicurio_registry::resolve_apicurio(restore.spec.apicurio_registry.as_ref(), None)
+            .await?;
+    let registry_restore = restore.spec.registry_restore.as_ref().map(Into::into);
 
     // Build PITR config
     let pitr = restore.spec.pitr.as_ref().map(build_pitr_config);
@@ -213,6 +223,8 @@ pub async fn build_restore_config(
 
     Ok(ResolvedRestoreConfig {
         schema_registry,
+        apicurio_registry,
+        registry_restore,
         backup_source,
         kafka,
         topics: restore.spec.topics.clone(),

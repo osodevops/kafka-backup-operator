@@ -41,6 +41,8 @@ fn restore_with_storage_ref() -> KafkaRestore {
         },
         spec: KafkaRestoreSpec {
             schema_registry: None,
+            apicurio_registry: None,
+            registry_restore: None,
             oauth: None,
             backup_ref: BackupRef {
                 name: String::new(),

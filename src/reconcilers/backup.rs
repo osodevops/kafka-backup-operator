@@ -576,6 +576,37 @@ async fn snapshot_registry(config: &Config, storage: &Arc<dyn StorageBackend>) -
     }
 }
 
+fn enabled_apicurio(
+    config: &Config,
+) -> Option<&kafka_backup_core::apicurio_registry::ApicurioRegistryConfig> {
+    config
+        .apicurio_registry
+        .as_ref()
+        .filter(|registry| registry.enabled)
+}
+
+async fn snapshot_apicurio(config: &Config, storage: &Arc<dyn StorageBackend>) -> Result<()> {
+    let options = enabled_apicurio(config)
+        .expect("enabled Apicurio snapshot")
+        .backup_options();
+    match kafka_backup_core::apicurio_registry::snapshot(config, Arc::clone(storage)).await {
+        Ok(manifest) => {
+            info!(backup_id = %config.backup_id, artifacts = manifest.artifacts_count, "Apicurio Registry snapshot completed");
+            Ok(())
+        }
+        Err(error) => {
+            warn!(backup_id = %config.backup_id, %error, "Apicurio Registry snapshot failed");
+            if options.fail_on_partial {
+                Err(Error::core(format!(
+                    "Apicurio Registry snapshot failed: {error}"
+                )))
+            } else {
+                Ok(())
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod registry_tests {
     use super::*;
@@ -611,6 +642,13 @@ mod registry_tests {
                                     "/subjects" => (200, "[]"),
                                     "/config" => (200, r#"{"compatibilityLevel":"BACKWARD"}"#),
                                     "/mode" => (200, r#"{"mode":"READWRITE"}"#),
+                                    "/apis/registry/v3/groups" => {
+                                        (200, r#"{"count":0,"groups":[]}"#)
+                                    }
+                                    "/apis/registry/v3/groups/default/artifacts" => {
+                                        (200, r#"{"count":0,"artifacts":[]}"#)
+                                    }
+                                    "/apis/registry/v3/admin/rules" => (200, "[]"),
                                     _ => (404, "{}"),
                                 }
                             };
@@ -633,22 +671,45 @@ mod registry_tests {
             "storage": {"backend": "filesystem", "path": root.path()},
         }))
         .unwrap();
-        config.schema_registry = Some(SchemaRegistryConfig::new(url));
+        config.schema_registry = Some(SchemaRegistryConfig::new(&url));
+        let mut apicurio = kafka_backup_core::apicurio_registry::ApicurioRegistryConfig::new(url);
+        apicurio.backup = Some(
+            kafka_backup_core::apicurio_registry::config::ApicurioBackupOptions {
+                include_export: false,
+                ..Default::default()
+            },
+        );
+        config.apicurio_registry = Some(apicurio);
         let storage = kafka_backup_core::storage::create_backend(&config.storage).unwrap();
         snapshot_registry(&config, &storage).await.unwrap();
+        snapshot_apicurio(&config, &storage).await.unwrap();
         assert!(root
             .path()
             .join("test/schema-registry/_global_config.json")
             .is_file());
+        assert!(root
+            .path()
+            .join("test/apicurio-registry/_manifest.json")
+            .is_file());
 
         fail.store(true, Ordering::Relaxed);
         snapshot_registry(&config, &storage).await.unwrap();
+        snapshot_apicurio(&config, &storage).await.unwrap();
         config.schema_registry.as_mut().unwrap().backup =
             Some(kafka_backup_core::schema_registry::SchemaBackupOptions {
                 fail_on_partial: true,
                 ..Default::default()
             });
         assert!(snapshot_registry(&config, &storage).await.is_err());
+        config
+            .apicurio_registry
+            .as_mut()
+            .unwrap()
+            .backup
+            .as_mut()
+            .unwrap()
+            .fail_on_partial = true;
+        assert!(snapshot_apicurio(&config, &storage).await.is_err());
         mock.abort();
     }
 }
@@ -710,13 +771,14 @@ async fn execute_backup_internal(
     // 3. Convert to kafka-backup-core Config
     let core_config = to_core_backup_config(&resolved_config, &backup_id, tls_manager.as_ref())
         .map_err(|e| Error::Core(format!("Failed to build core config: {}", e)))?;
-    let registry_snapshot = registry::enabled(&core_config)
-        .map(|_| {
-            kafka_backup_core::storage::create_backend(&core_config.storage)
-                .map(|storage| (core_config.clone(), storage))
-                .map_err(|e| Error::storage(format!("Cannot open registry snapshot storage: {e}")))
-        })
-        .transpose()?;
+    let registry_snapshot = (registry::enabled(&core_config).is_some()
+        || enabled_apicurio(&core_config).is_some())
+    .then(|| {
+        kafka_backup_core::storage::create_backend(&core_config.storage)
+            .map(|storage| (core_config.clone(), storage))
+            .map_err(|e| Error::storage(format!("Cannot open registry snapshot storage: {e}")))
+    })
+    .transpose()?;
 
     info!(
         name = %name,
@@ -761,9 +823,10 @@ async fn execute_backup_internal(
     let periodic = async {
         if let Some((config, storage)) = &registry_snapshot {
             if resolved_config.backup_options.continuous {
-                let options = registry::enabled(config)
-                    .expect("enabled snapshot")
-                    .backup_options();
+                let Some(registry) = registry::enabled(config) else {
+                    return;
+                };
+                let options = registry.backup_options();
                 let mut ticker = tokio::time::interval(options.snapshot_interval_or_default());
                 ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
                 loop {
@@ -778,21 +841,56 @@ async fn execute_backup_internal(
             }
         }
     };
-    let (run_result, ()) = tokio::join!(run_backup, periodic);
+    let apicurio_periodic = async {
+        if let Some((config, storage)) = &registry_snapshot {
+            if resolved_config.backup_options.continuous {
+                let Some(apicurio) = enabled_apicurio(config) else {
+                    return;
+                };
+                let mut ticker =
+                    tokio::time::interval(apicurio.backup_options().snapshot_interval_or_default());
+                ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                loop {
+                    tokio::select! {
+                        biased;
+                        _ = stop_snapshots.cancelled() => break,
+                        _ = ticker.tick() => {
+                            let _ = snapshot_apicurio(config, storage).await;
+                        }
+                    }
+                }
+            }
+        }
+    };
+    let (run_result, (), ()) = tokio::join!(run_backup, periodic, apicurio_periodic);
 
     // Restore original working directory after backup completes
     if let Some(ref orig) = original_dir {
         let _ = std::env::set_current_dir(orig);
     }
 
-    let registry_result = if let Some((config, storage)) = &registry_snapshot {
-        snapshot_registry(config, storage).await
+    let (registry_result, apicurio_result) = if let Some((config, storage)) = &registry_snapshot {
+        tokio::join!(
+            async {
+                if registry::enabled(config).is_some() {
+                    snapshot_registry(config, storage).await?;
+                }
+                Ok::<_, Error>(())
+            },
+            async {
+                if enabled_apicurio(config).is_some() {
+                    snapshot_apicurio(config, storage).await?;
+                }
+                Ok::<_, Error>(())
+            }
+        )
     } else {
-        Ok(())
+        (Ok(()), Ok(()))
     };
     // Keep the Kafka error primary even when the final registry pass also failed.
     let metrics_report = run_result?;
     registry_result?;
+    apicurio_result?;
 
     info!(
         name = %name,

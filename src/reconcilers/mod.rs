@@ -9,6 +9,7 @@
 pub mod backup;
 pub mod offset_reset;
 pub mod offset_rollback;
+mod registry_restore;
 pub mod restore;
 pub mod retention;
 pub mod runs;

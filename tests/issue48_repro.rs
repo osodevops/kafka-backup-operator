@@ -7,6 +7,8 @@ use kafka_backup_operator::reconcilers::restore;
 fn restore_spec() -> KafkaRestoreSpec {
     KafkaRestoreSpec {
         schema_registry: None,
+        apicurio_registry: None,
+        registry_restore: None,
         oauth: None,
         backup_ref: BackupRef {
             name: "backup-issue48".to_string(),

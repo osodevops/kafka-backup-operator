@@ -62,6 +62,7 @@ fn valid_backup_spec() -> KafkaBackupSpec {
     KafkaBackupSpec {
         kafka_cluster: valid_kafka_cluster(),
         schema_registry: None,
+        apicurio_registry: None,
         oauth: None,
         topics: vec!["test-topic".to_string()],
         exclude_topics: vec![],
@@ -572,6 +573,8 @@ fn backup_plaintext_with_ca_secret_passes_validation() {
 fn valid_restore_spec() -> KafkaRestoreSpec {
     KafkaRestoreSpec {
         schema_registry: None,
+        apicurio_registry: None,
+        registry_restore: None,
         oauth: None,
         backup_ref: BackupRef {
             name: "my-backup".to_string(),

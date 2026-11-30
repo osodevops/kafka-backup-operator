@@ -180,6 +180,109 @@ async fn backup_and_restore_resolve_oauth_providers_from_spec() {
 }
 
 #[tokio::test]
+async fn apicurio_backup_uses_mounted_credentials_and_core_settings() {
+    let credentials = tempfile::tempdir().unwrap();
+    let id = credentials.path().join("id");
+    let secret = credentials.path().join("secret");
+    std::fs::write(&id, "apicurio-client\n").unwrap();
+    std::fs::write(&secret, "test-secret\n").unwrap();
+    let mut overrides = json!({
+        "schemaRegistry": {"url": "https://confluent.example"},
+        "apicurioRegistry": {
+            "url": "https://apicurio.example",
+            "apiVersion": "v2",
+            "auth": {
+                "type": "oidc",
+                "tokenUrl": "https://keycloak.example/token",
+                "clientIdFilePath": id,
+                "clientSecretFilePath": secret,
+                "scope": "registry"
+            },
+            "connection": {"max_retries": 0},
+            "backupOptions": {
+                "groups": ["orders-*"],
+                "excludeArtifacts": ["scratch"],
+                "includeExport": false,
+                "snapshotInterval": {"secs": 42, "nanos": 0}
+            }
+        }
+    });
+    let config = core_backup(&resolved_backup(overrides.clone()).await);
+    assert!(config.schema_registry.is_some());
+    let apicurio = config.apicurio_registry.unwrap();
+    assert_eq!(apicurio.api_version.as_str(), "v2");
+    let connection = apicurio.connection.as_ref().unwrap();
+    assert_eq!(connection.max_retries, 0);
+    assert_eq!(connection.rate_limit_rps, 50);
+    let backup = apicurio.backup_options();
+    assert_eq!(backup.groups, ["orders-*"]);
+    assert_eq!(backup.exclude_artifacts, ["scratch"]);
+    assert!(!backup.include_export);
+    assert_eq!(backup.snapshot_interval_or_default().as_secs(), 42);
+    let Some(kafka_backup_core::apicurio_registry::config::ApicurioRegistryAuth::Oidc {
+        client_id,
+        client_secret,
+        scope,
+        ..
+    }) = apicurio.auth
+    else {
+        panic!("expected Apicurio OIDC");
+    };
+    assert_eq!(client_id, "apicurio-client");
+    assert_eq!(client_secret.expose(), "test-secret");
+    assert_eq!(scope.as_deref(), Some("registry"));
+
+    std::fs::remove_file(secret).unwrap();
+    let backup = KafkaBackup::new("backup", backup_spec(overrides.clone()).unwrap());
+    let error = build_backup_config(&backup, &test_client(), "default")
+        .await
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("auth.clientSecretFilePath"),
+        "{error}"
+    );
+    overrides["apicurioRegistry"]["enabled"] = json!(false);
+    assert!(resolved_backup(overrides).await.apicurio_registry.is_none());
+}
+
+#[tokio::test]
+async fn apicurio_restore_maps_routing_and_dry_run_to_core() {
+    use kafka_backup_core::registry_restore::{IdPolicy, Provider};
+
+    let spec = restore_spec(json!({
+        "apicurioRegistry": {"url": "https://apicurio.example"},
+        "registryRestore": {
+            "source": "confluent", "destination": "apicurio", "idPolicy": "rewrite",
+            "coordinates": [{"sourceGroup": "", "sourceName": "orders",
+                             "targetGroup": "sales", "targetName": "orders-v1"}],
+            "serializers": {"orders": {
+                "key": {"source": {"type": "raw"}, "target": {"type": "raw"}},
+                "value": {"source": {"type": "confluent"},
+                          "target": {"type": "apicurio", "namespace": "sales", "id_kind": "global", "width": 8}}
+            }},
+            "dryRun": true
+        }
+    })).unwrap();
+    let restore = KafkaRestore::new("restore", spec);
+    let resolved = build_restore_config(&restore, &test_client(), "default")
+        .await
+        .unwrap();
+    let ResolvedBackupSource::Storage { storage, .. } = &resolved.backup_source else {
+        panic!("direct storage expected");
+    };
+    let config = to_core_restore_config(&resolved, BACKUP_ID, storage, None).unwrap();
+    assert!(config.restore.unwrap().dry_run);
+    assert_eq!(config.apicurio_registry.unwrap().api_version.as_str(), "v3");
+    let options = config.registry_restore.unwrap();
+    assert_eq!(options.source, Some(Provider::Confluent));
+    assert_eq!(options.destination, Some(Provider::Apicurio));
+    assert_eq!(options.id_policy, IdPolicy::Rewrite);
+    assert_eq!(options.coordinates[0].target_group, "sales");
+    assert!(options.serializers.contains_key("orders"));
+    assert!(options.dry_run);
+}
+
+#[tokio::test]
 async fn schema_registry_tls_and_connection_reach_core_for_backup_and_restore() {
     let ca = tempfile::NamedTempFile::new().unwrap();
     let overrides = json!({

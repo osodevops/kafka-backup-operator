@@ -24,6 +24,7 @@ use super::storage_config::{build_storage_config, ResolvedStorage};
 #[derive(Debug, Clone)]
 pub struct ResolvedBackupConfig {
     pub schema_registry: Option<ResolvedRegistryConfig>,
+    pub apicurio_registry: Option<kafka_backup_core::apicurio_registry::ApicurioRegistryConfig>,
     /// Kafka cluster configuration
     pub kafka: ResolvedKafkaConfig,
     /// Topics to backup
@@ -210,6 +211,12 @@ pub async fn build_backup_config(
     .await?;
 
     let schema_registry = resolve_backup_registry(&backup.spec).await?;
+    let apicurio = backup.spec.apicurio_registry.as_ref();
+    let apicurio_registry = super::apicurio_registry::resolve_apicurio(
+        apicurio.map(|spec| &spec.registry),
+        apicurio.and_then(|spec| spec.backup_options.as_ref()),
+    )
+    .await?;
 
     // Resolve storage configuration
     let storage = build_storage_config(&backup.spec.storage, client, namespace).await?;
@@ -255,6 +262,7 @@ pub async fn build_backup_config(
 
     Ok(ResolvedBackupConfig {
         schema_registry,
+        apicurio_registry,
         kafka,
         topics: backup.spec.topics.clone(),
         exclude_topics: backup.spec.exclude_topics.clone(),

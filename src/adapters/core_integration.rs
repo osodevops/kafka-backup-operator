@@ -63,7 +63,7 @@ pub fn to_core_backup_config(
         metrics,
         oauth: None,
         schema_registry: None,
-        apicurio_registry: None,
+        apicurio_registry: resolved.apicurio_registry.clone(),
         registry_restore: None,
     };
 
@@ -101,8 +101,8 @@ pub fn to_core_restore_config(
         metrics: None,
         oauth: None,
         schema_registry: None,
-        apicurio_registry: None,
-        registry_restore: None,
+        apicurio_registry: resolved.apicurio_registry.clone(),
+        registry_restore: resolved.registry_restore.clone(),
     };
 
     configure_auth(

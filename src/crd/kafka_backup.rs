@@ -37,6 +37,10 @@ pub struct KafkaBackupSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schema_registry: Option<SchemaRegistryBackupConfig>,
 
+    /// Apicurio Registry snapshot configuration, independent of Confluent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apicurio_registry: Option<crate::adapters::ApicurioBackupSpec>,
+
     /// Named OAuth providers for use in auth configurations
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oauth: Option<OauthSpec>,

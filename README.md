@@ -629,6 +629,85 @@ apply the updated CRDs before using the new fields. For `type: mtls`, keep
 using `client_cert` and `client_key` (and optionally `ca_cert`); each must point
 to a mounted PEM file, not contain inline PEM.
 
+### Apicurio Registry
+
+Set `spec.apicurioRegistry` on `KafkaBackup` to snapshot Apicurio into the
+same backup storage as the Kafka records. It is independent of
+`spec.schemaRegistry`; setting both captures both. Use the registry base URL
+without `/apis/registry/v3`. The default API version is `v3`; select `v2`
+explicitly for Apicurio 2.x.
+
+```yaml
+spec:
+  apicurioRegistry:
+    url: https://apicurio.example:8080
+    apiVersion: v3
+    auth:
+      type: oidc
+      tokenUrl: https://identity.example/realms/registry/protocol/openid-connect/token
+      clientIdFilePath: /etc/registry/client-id
+      clientSecretFilePath: /etc/registry/client-secret
+    tls:
+      ca_cert: /etc/registry/ca.pem
+    backupOptions:
+      groups: ["sales-*"]
+      includeExport: true
+      failOnPartial: true
+      snapshotInterval: {secs: 900, nanos: 0}
+```
+
+For Basic auth use `usernameFilePath` and `passwordFilePath`. For mTLS use
+`client_cert` and `client_key` with optional `ca_cert`, all PEM file paths.
+OIDC accepts optional `scope`; omit `auth` or use `type: none` for no
+authentication. Mount credential files read-only at absolute paths in the
+operator pod. As with Confluent, grant resource write access only to principals
+trusted with files readable by the operator.
+
+For an Apicurio-to-Apicurio restore, set `spec.apicurioRegistry.url` and any
+authentication or TLS settings on `KafkaRestore`. The default `preserve` ID
+policy uses the registry export archive where required. `spec.registryRestore`
+sets provider-neutral restore options and explicit serializer profiles for the
+records being replayed. For example, a Confluent-to-Apicurio migration might use:
+
+```yaml
+spec:
+  apicurioRegistry:
+    url: https://target-apicurio.example:8080
+  registryRestore:
+    source: confluent
+    destination: apicurio
+    idPolicy: rewrite
+    coordinates:
+      - sourceGroup: ""
+        sourceName: orders-value
+        targetGroup: default
+        targetName: orders-value
+    serializers:
+      orders:
+        key:
+          source: {type: raw}
+          target: {type: raw}
+        value:
+          source: {type: confluent}
+          target: {type: apicurio, namespace: default, id_kind: global, width: 8}
+```
+
+Map every migrated subject or artifact explicitly and match each serializer
+profile to the actual framing, including marking raw keys and values
+explicitly. For the reverse migration, set `source: apicurio` and
+`destination: confluent`, configure the target under `schemaRegistry`, and
+leave `schemaRegistry.restoreOptions` unset. Selecting a destination restores
+only that registry. With both registries enabled and no explicit source or
+destination, the operator can restore both from their respective snapshots
+unless Confluent ID rewriting would conflict with the Apicurio record transform.
+`registryRestore.dryRun: true` validates configuration and routing only; it
+does not plan against live registries or replay Kafka records.
+Provider-neutral restore journals are stored under the operator pod's
+`/tmp/kafka-backup-operator/registry-restore`; they do not survive pod replacement
+with the default ephemeral volume.
+
+Apply the updated CRDs before submitting manifests with these fields.
+
 ## Backup Retention
 
 Operator-managed `KafkaBackup` retention is disabled by default. Enable it per backup when you want the operator to prune complete backup sets from storage after a successful backup run:

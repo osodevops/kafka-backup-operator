@@ -34,10 +34,19 @@ use crate::reconcilers::runs::{self, RunningState};
 
 const KIND: &str = "KafkaRestore";
 
-async fn restore_registry_before_records(config: &mut Config) -> Result<()> {
-    if registry::enabled(config).is_none() {
-        return Ok(());
+pub(super) async fn restore_registry_before_records(config: &mut Config) -> Result<()> {
+    let route = super::registry_restore::route(config)?;
+    let prepared = super::registry_restore::prepare(config, &route).await?;
+    if route.confluent {
+        restore_confluent_before_records(config).await?;
     }
+    if let Some(prepared) = prepared {
+        super::registry_restore::execute(config, prepared).await?;
+    }
+    Ok(())
+}
+
+async fn restore_confluent_before_records(config: &mut Config) -> Result<()> {
     let storage = kafka_backup_core::storage::create_backend(&config.storage)
         .map_err(|e| Error::storage(format!("Cannot open registry snapshot storage: {e}")))?;
     let cancel = CancellationToken::new();
@@ -371,11 +380,19 @@ async fn execute_dry_run(
             .map_err(|e| Error::config(e.to_string()))?;
     }
 
-    if let Some(resolved) = resolve_restore_registry(&restore.spec).await? {
+    let apicurio = crate::adapters::apicurio_registry::resolve_apicurio(
+        restore.spec.apicurio_registry.as_ref(),
+        None,
+    )
+    .await?;
+    let resolved = resolve_restore_registry(&restore.spec).await?;
+    if let Some(resolved) = &resolved {
         resolved
             .registry
             .validate()
             .map_err(|e| Error::config(e.to_string()))?;
+    }
+    if resolved.is_some() || apicurio.is_some() || restore.spec.registry_restore.is_some() {
         let mut config = Config {
             mode: kafka_backup_core::config::Mode::Restore,
             backup_id: String::new(),
@@ -390,11 +407,12 @@ async fn execute_dry_run(
             metrics: None,
             oauth: None,
             schema_registry: None,
-            apicurio_registry: None,
-            registry_restore: None,
+            apicurio_registry: apicurio,
+            registry_restore: restore.spec.registry_restore.as_ref().map(Into::into),
         };
-        crate::adapters::configure_auth(&mut config, None, Some(&resolved))
+        crate::adapters::configure_auth(&mut config, None, resolved.as_ref())
             .map_err(|e| Error::config(e.to_string()))?;
+        super::registry_restore::route(&config)?;
     }
 
     // TODO: Validate backup exists and is accessible

@@ -37,6 +37,14 @@ pub struct KafkaRestoreSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schema_registry: Option<SchemaRegistryRestoreConfig>,
 
+    /// Apicurio Registry destination configuration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apicurio_registry: Option<crate::adapters::ApicurioRegistrySpec>,
+
+    /// Provider-neutral registry restore and migration options.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registry_restore: Option<crate::adapters::RegistryRestoreSpec>,
+
     /// Named OAuth providers for use in auth configurations
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oauth: Option<OauthSpec>,

@@ -37,6 +37,160 @@ spec:
           spec:
             description: KafkaBackup resource specification
             properties:
+              apicurioRegistry:
+                description: Apicurio Registry snapshot configuration, independent of Confluent.
+                nullable: true
+                properties:
+                  apiVersion:
+                    default: v3
+                    enum:
+                    - v2
+                    - v3
+                    type: string
+                  auth:
+                    properties:
+                      ca_cert:
+                        nullable: true
+                        pattern: ^/.+
+                        type: string
+                      clientIdFilePath:
+                        pattern: ^/.+
+                        type: string
+                      clientSecretFilePath:
+                        pattern: ^/.+
+                        type: string
+                      client_cert:
+                        pattern: ^/.+
+                        type: string
+                      client_key:
+                        pattern: ^/.+
+                        type: string
+                      passwordFilePath:
+                        pattern: ^/.+
+                        type: string
+                      scope:
+                        nullable: true
+                        type: string
+                      tokenUrl:
+                        type: string
+                      type:
+                        enum:
+                        - none
+                        - basic
+                        - mtls
+                        - oidc
+                        type: string
+                      usernameFilePath:
+                        pattern: ^/.+
+                        type: string
+                    required:
+                    - type
+                    type: object
+                    x-kubernetes-validations:
+                    - message: Basic authentication requires usernameFilePath and passwordFilePath
+                      rule: "self.type == 'basic' ? has(self.usernameFilePath) && has(self.passwordFilePath) : !has(self.usernameFilePath) && !has(self.passwordFilePath)"
+                    - message: mTLS authentication requires client_cert and client_key
+                      rule: "self.type == 'mtls' ? has(self.client_cert) && has(self.client_key) : !has(self.client_cert) && !has(self.client_key) && !has(self.ca_cert)"
+                    - message: OIDC requires tokenUrl, clientIdFilePath and clientSecretFilePath
+                      rule: "self.type == 'oidc' ? has(self.tokenUrl) && has(self.clientIdFilePath) && has(self.clientSecretFilePath) : !has(self.tokenUrl) && !has(self.clientIdFilePath) && !has(self.clientSecretFilePath) && !has(self.scope)"
+                  backupOptions:
+                    nullable: true
+                    properties:
+                      artifacts:
+                        default:
+                        - "*"
+                        items:
+                          type: string
+                        type: array
+                      excludeArtifacts:
+                        default: []
+                        items:
+                          type: string
+                        type: array
+                      excludeGroups:
+                        default: []
+                        items:
+                          type: string
+                        type: array
+                      failOnPartial:
+                        default: false
+                        type: boolean
+                      groups:
+                        default:
+                        - "*"
+                        items:
+                          type: string
+                        type: array
+                      includeExport:
+                        default: true
+                        type: boolean
+                      includeReferences:
+                        default: true
+                        type: boolean
+                      includeVersions:
+                        default: all
+                        description: "`schema_registry.backup.include_versions`."
+                        enum:
+                        - all
+                        - latest
+                        type: string
+                      snapshotInterval:
+                        nullable: true
+                        properties:
+                          nanos:
+                            format: uint32
+                            minimum: 0.0
+                            type: integer
+                          secs:
+                            format: uint64
+                            minimum: 0.0
+                            type: integer
+                        required:
+                        - nanos
+                        - secs
+                        type: object
+                    type: object
+                  connection:
+                    nullable: true
+                    properties:
+                      max_retries:
+                        default: 3
+                        format: uint32
+                        minimum: 0.0
+                        type: integer
+                      rate_limit_rps:
+                        default: 50
+                        format: uint32
+                        minimum: 0.0
+                        type: integer
+                      retry_backoff_ms:
+                        default: 1000
+                        format: uint64
+                        minimum: 0.0
+                        type: integer
+                      timeout_ms:
+                        default: 30000
+                        format: uint64
+                        minimum: 0.0
+                        type: integer
+                    type: object
+                  enabled:
+                    default: true
+                    type: boolean
+                  tls:
+                    description: "`schema_registry.tls`."
+                    nullable: true
+                    properties:
+                      ca_cert:
+                        description: Path to a PEM CA certificate that signs the registry's certificate.
+                        nullable: true
+                        type: string
+                    type: object
+                  url:
+                    type: string
+                required:
+                - url
+                type: object
               checkpoint:
                 description: Checkpoint configuration for resumable backups
                 nullable: true
@@ -1117,6 +1271,103 @@ spec:
           spec:
             description: KafkaRestore resource specification
             properties:
+              apicurioRegistry:
+                description: Apicurio Registry destination configuration.
+                nullable: true
+                properties:
+                  apiVersion:
+                    default: v3
+                    enum:
+                    - v2
+                    - v3
+                    type: string
+                  auth:
+                    properties:
+                      ca_cert:
+                        nullable: true
+                        pattern: ^/.+
+                        type: string
+                      clientIdFilePath:
+                        pattern: ^/.+
+                        type: string
+                      clientSecretFilePath:
+                        pattern: ^/.+
+                        type: string
+                      client_cert:
+                        pattern: ^/.+
+                        type: string
+                      client_key:
+                        pattern: ^/.+
+                        type: string
+                      passwordFilePath:
+                        pattern: ^/.+
+                        type: string
+                      scope:
+                        nullable: true
+                        type: string
+                      tokenUrl:
+                        type: string
+                      type:
+                        enum:
+                        - none
+                        - basic
+                        - mtls
+                        - oidc
+                        type: string
+                      usernameFilePath:
+                        pattern: ^/.+
+                        type: string
+                    required:
+                    - type
+                    type: object
+                    x-kubernetes-validations:
+                    - message: Basic authentication requires usernameFilePath and passwordFilePath
+                      rule: "self.type == 'basic' ? has(self.usernameFilePath) && has(self.passwordFilePath) : !has(self.usernameFilePath) && !has(self.passwordFilePath)"
+                    - message: mTLS authentication requires client_cert and client_key
+                      rule: "self.type == 'mtls' ? has(self.client_cert) && has(self.client_key) : !has(self.client_cert) && !has(self.client_key) && !has(self.ca_cert)"
+                    - message: OIDC requires tokenUrl, clientIdFilePath and clientSecretFilePath
+                      rule: "self.type == 'oidc' ? has(self.tokenUrl) && has(self.clientIdFilePath) && has(self.clientSecretFilePath) : !has(self.tokenUrl) && !has(self.clientIdFilePath) && !has(self.clientSecretFilePath) && !has(self.scope)"
+                  connection:
+                    nullable: true
+                    properties:
+                      max_retries:
+                        default: 3
+                        format: uint32
+                        minimum: 0.0
+                        type: integer
+                      rate_limit_rps:
+                        default: 50
+                        format: uint32
+                        minimum: 0.0
+                        type: integer
+                      retry_backoff_ms:
+                        default: 1000
+                        format: uint64
+                        minimum: 0.0
+                        type: integer
+                      timeout_ms:
+                        default: 30000
+                        format: uint64
+                        minimum: 0.0
+                        type: integer
+                    type: object
+                  enabled:
+                    default: true
+                    type: boolean
+                  tls:
+                    description: "`schema_registry.tls`."
+                    nullable: true
+                    properties:
+                      ca_cert:
+                        description: Path to a PEM CA certificate that signs the registry's certificate.
+                        nullable: true
+                        type: string
+                    type: object
+                  url:
+                    type: string
+                required:
+                - url
+                type: object
               autoConsumerGroups:
                 default: false
                 description: Load consumer groups from the backup consumer-groups snapshot
@@ -1764,6 +2015,239 @@ spec:
                     format: uint64
                     minimum: 0.0
                     type: integer
+                type: object
+              registryRestore:
+                description: Provider-neutral registry restore and migration options.
+                nullable: true
+                properties:
+                  coordinates:
+                    default: []
+                    items:
+                      properties:
+                        sourceGroup:
+                          type: string
+                        sourceName:
+                          type: string
+                        targetGroup:
+                          type: string
+                        targetName:
+                          type: string
+                      required:
+                      - sourceGroup
+                      - sourceName
+                      - targetGroup
+                      - targetName
+                      type: object
+                    type: array
+                  destination:
+                    enum:
+                    - apicurio
+                    - confluent
+                    - null
+                    nullable: true
+                    type: string
+                  dryRun:
+                    default: false
+                    type: boolean
+                  idPolicy:
+                    default: preserve
+                    enum:
+                    - preserve
+                    - rewrite
+                    type: string
+                  restoreGlobalSettings:
+                    default: false
+                    type: boolean
+                  serializers:
+                    additionalProperties:
+                      properties:
+                        key:
+                          properties:
+                            message:
+                              nullable: true
+                              type: string
+                            protobuf_source:
+                              enum:
+                              - indexes
+                              - type_reference
+                              - indexes_and_type_reference
+                              - bare
+                              type: string
+                            protobuf_source_type_header:
+                              nullable: true
+                              type: string
+                            protobuf_target:
+                              enum:
+                              - indexes
+                              - type_reference
+                              - indexes_and_type_reference
+                              - bare
+                              type: string
+                            protobuf_target_type_header:
+                              nullable: true
+                              type: string
+                            source:
+                              properties:
+                                header:
+                                  nullable: true
+                                  type: string
+                                id_kind:
+                                  enum:
+                                  - numeric
+                                  - global
+                                  - content
+                                  - guid
+                                  type: string
+                                namespace:
+                                  type: string
+                                type:
+                                  enum:
+                                  - raw
+                                  - confluent
+                                  - confluent_guid_header
+                                  - apicurio_compatible
+                                  - apicurio
+                                  type: string
+                                width:
+                                  maximum: 255.0
+                                  minimum: 0.0
+                                  type: integer
+                              required:
+                              - type
+                              type: object
+                            target:
+                              properties:
+                                header:
+                                  nullable: true
+                                  type: string
+                                id_kind:
+                                  enum:
+                                  - numeric
+                                  - global
+                                  - content
+                                  - guid
+                                  type: string
+                                namespace:
+                                  type: string
+                                type:
+                                  enum:
+                                  - raw
+                                  - confluent
+                                  - confluent_guid_header
+                                  - apicurio_compatible
+                                  - apicurio
+                                  type: string
+                                width:
+                                  maximum: 255.0
+                                  minimum: 0.0
+                                  type: integer
+                              required:
+                              - type
+                              type: object
+                          required:
+                          - source
+                          - target
+                          type: object
+                        value:
+                          properties:
+                            message:
+                              nullable: true
+                              type: string
+                            protobuf_source:
+                              enum:
+                              - indexes
+                              - type_reference
+                              - indexes_and_type_reference
+                              - bare
+                              type: string
+                            protobuf_source_type_header:
+                              nullable: true
+                              type: string
+                            protobuf_target:
+                              enum:
+                              - indexes
+                              - type_reference
+                              - indexes_and_type_reference
+                              - bare
+                              type: string
+                            protobuf_target_type_header:
+                              nullable: true
+                              type: string
+                            source:
+                              properties:
+                                header:
+                                  nullable: true
+                                  type: string
+                                id_kind:
+                                  enum:
+                                  - numeric
+                                  - global
+                                  - content
+                                  - guid
+                                  type: string
+                                namespace:
+                                  type: string
+                                type:
+                                  enum:
+                                  - raw
+                                  - confluent
+                                  - confluent_guid_header
+                                  - apicurio_compatible
+                                  - apicurio
+                                  type: string
+                                width:
+                                  maximum: 255.0
+                                  minimum: 0.0
+                                  type: integer
+                              required:
+                              - type
+                              type: object
+                            target:
+                              properties:
+                                header:
+                                  nullable: true
+                                  type: string
+                                id_kind:
+                                  enum:
+                                  - numeric
+                                  - global
+                                  - content
+                                  - guid
+                                  type: string
+                                namespace:
+                                  type: string
+                                type:
+                                  enum:
+                                  - raw
+                                  - confluent
+                                  - confluent_guid_header
+                                  - apicurio_compatible
+                                  - apicurio
+                                  type: string
+                                width:
+                                  maximum: 255.0
+                                  minimum: 0.0
+                                  type: integer
+                              required:
+                              - type
+                              type: object
+                          required:
+                          - source
+                          - target
+                          type: object
+                      required:
+                      - key
+                      - value
+                      type: object
+                    default: {}
+                    type: object
+                  source:
+                    enum:
+                    - apicurio
+                    - confluent
+                    - null
+                    nullable: true
+                    type: string
                 type: object
               repartitioning:
                 additionalProperties:

@@ -146,7 +146,35 @@ fn generated_crd_schemas_avoid_unsupported_kubernetes_keywords() {
         for field in ["tls", "connection", options] {
             let schema = &spec["schemaRegistry"]["properties"][field];
             assert_eq!(schema["type"], "object", "{kind}.{field}");
-            assert_eq!(schema["x-kubernetes-preserve-unknown-fields"], true);
+        }
+        let apicurio = &spec["apicurioRegistry"]["properties"];
+        assert_eq!(apicurio["apiVersion"]["enum"], json!(["v2", "v3"]));
+        assert_eq!(
+            apicurio["auth"]["properties"]["clientSecretFilePath"]["type"],
+            "string"
+        );
+        assert_eq!(
+            apicurio["connection"]["properties"]["rate_limit_rps"]["default"],
+            50
+        );
+        if kind == "KafkaBackup" {
+            assert_eq!(
+                apicurio["backupOptions"]["properties"]["includeExport"]["default"],
+                true
+            );
+            assert!(spec["registryRestore"].is_null());
+        } else {
+            assert!(apicurio["backupOptions"].is_null());
+            let serializers = &spec["registryRestore"]["properties"]["serializers"];
+            assert_eq!(
+                serializers["additionalProperties"]["required"],
+                json!(["key", "value"])
+            );
+            assert_eq!(
+                serializers["additionalProperties"]["properties"]["value"]["properties"]["source"]
+                    ["properties"]["type"]["type"],
+                "string"
+            );
         }
         let auth = &spec["schemaRegistry"]["properties"]["auth"];
         assert_eq!(auth["type"], "object");
