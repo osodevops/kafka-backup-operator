@@ -498,8 +498,8 @@ iam.gke.io/gcp-service-account: kafka-backup@PROJECT_ID.iam.gserviceaccount.com
 
 ### Kafka broker OAuth/OIDC
 
-KafkaBackup, KafkaRestore, KafkaBackupValidation, KafkaOffsetReset, and
-KafkaOffsetRollback use the same broker OAuth configuration:
+All `KafkaBackup`, `KafkaRestore`, `KafkaBackupValidation`, `KafkaOffsetReset`, and
+`KafkaOffsetRollback` resources use the same broker OAuth configuration:
 
 ```yaml
 spec:
@@ -511,12 +511,23 @@ spec:
       extensions:
         logicalCluster: lkc-example
         identityPoolId: pool-example
+  schemaRegistry:
+    url: https://schema-registry.example.com
+    auth:
+      type: oauth
+      provider: schema-registry-oidc
   oauth:
     providers:
       broker-oidc:
+        type: oidc_client_credentials
         tokenEndpointUrl: https://identity.example.com/oauth2/token
         clientIdFilePath: /etc/kafka-backup-operator/registry/data/oidc-client-id
         clientSecretFilePath: /etc/kafka-backup-operator/registry/data/oidc-client-secret
+      schema-registry-oidc:
+        type: azure_workload_identity
+        scope: api://<api app id>/.default
+        clientId: /etc/kafka-backup-operator/registry/data/azure-client-id
+        tokenFile: /etc/kafka-backup-operator/registry/data/azure-token
 ```
 
 For non-OAuth broker authentication, omit `spec.kafkaCluster.oauth`.
@@ -551,6 +562,10 @@ schemas alongside the Kafka data:
 ```yaml
 schemaRegistry:
   url: https://source-registry.example.com
+  auth:
+    type: basic
+    usernameFilePath: /path/to/registry-username
+    passwordFilePath: /path/to/registry-password
   connection:
     timeout_ms: 10000
   backupOptions:
@@ -559,11 +574,17 @@ schemaRegistry:
     failOnPartial: true
 ```
 
-In the `KafkaRestore` resource, configure the **target** registry:
+In the `KafkaRestore` resource, the `schemaRegistry` block points to the target registry.
+This can differ from the schema registry configured by the backup resource.
 
 ```yaml
 schemaRegistry:
   url: https://target-registry.example.com
+  auth:
+    type: mtls
+    client_cert: /path/to/registry-client-cert
+    client_key: /path/to/registry-client-key
+    ca_cert: /path/to/registry-ca-cert
   restoreOptions:
     strategy: into_existing
     rewriteIds: true

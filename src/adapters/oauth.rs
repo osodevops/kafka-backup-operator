@@ -8,8 +8,12 @@ use std::{
 use crate::adapters::convert_struct_to_crd_json_schema;
 use crate::{Error, Result};
 use kafka_backup_core::oauth::{
-    config::normalise_pool_list, framing::validate_extension, http::ClientAuth, CacheConfig,
-    ClusterBinding, OauthConfig, OidcProviderConfig, ProviderConfig, SaslExtensions, Secret,
+    config::normalise_pool_list, framing::validate_extension, http::ClientAuth,
+    AzureManagedIdentityConfig as CoreAzureManagedIdentityConfig,
+    AzureWorkloadIdentityConfig as CoreAzureWorkloadIdentityConfig, CacheConfig, ClusterBinding,
+    FileProviderConfig as CoreFileProviderConfig, OauthConfig,
+    OidcProviderConfig as CoreOidcProviderConfig, ProviderConfig, SaslExtensions, Secret,
+    StaticProviderConfig as CoreStaticProviderConfig,
 };
 use schemars::{JsonSchema, Schema};
 use serde::{Deserialize, Serialize};
@@ -19,7 +23,7 @@ use serde::{Deserialize, Serialize};
 pub struct OauthSpec {
     /// Named OIDC providers selected by Kafka cluster or Schema Registry authentication.
     #[serde(default)]
-    pub providers: BTreeMap<String, OperatorOidcProviderConfig>,
+    pub providers: BTreeMap<String, OidcProviderConfig>,
     /// Token cache timing settings. Uses humantime durations (`30s`, `5m`, etc.).
     #[serde(default, skip_serializing_if = "cache_is_default")]
     #[schemars(schema_with = "convert_struct_to_crd_json_schema")]
@@ -112,11 +116,48 @@ pub(crate) fn broker_oauth_schema(_: &mut schemars::SchemaGenerator) -> Schema {
 
 impl OauthSpec {
     pub(super) async fn resolve_provider(&self, name: &str) -> Result<OauthConfig> {
-        let spec = self.providers.get(name).ok_or_else(|| {
+        let provider_spec = self.providers.get(name).ok_or_else(|| {
             Error::config(format!(
                 "OAuth provider '{name}' is not defined in spec.oauth.providers"
             ))
         })?;
+        let provider = match provider_spec.kind() {
+            "oidc_client_credentials" => {
+                self.resolve_client_provider(provider_spec.clone()).await?
+            }
+            "azure_managed_identity" => {
+                self.resolve_azure_managed_identity_provider(provider_spec.clone())
+                    .await?
+            }
+            "azure_workload_identity" => {
+                self.resolve_azure_workload_identity_provider(provider_spec.clone())
+                    .await?
+            }
+            "file" => self.resolve_file_provider(provider_spec.clone()).await?,
+            "static" => self.resolve_static_provider(provider_spec.clone()).await?,
+            _ => {
+                return Err(Error::config(format!(
+                    "OAuth provider '{name}' has unknown type '{}'",
+                    provider_spec.kind()
+                )))
+            }
+        };
+        Ok(OauthConfig {
+            providers: [(name.to_owned(), provider)].into(),
+            cache: self.cache.clone(),
+        })
+    }
+
+    async fn resolve_client_provider(
+        &self,
+        provider: OidcProviderConfig,
+    ) -> Result<ProviderConfig> {
+        let provider_spec = provider;
+        let OidcProviderConfig::OidcClientCredentials(spec) = provider_spec else {
+            return Err(Error::config(
+                "OAuth provider is not an OIDC client-credentials provider",
+            ));
+        };
         let client_id =
             read_credential_file(&spec.client_id_file_path, "OAuth clientIdFilePath").await?;
         let client_secret = Secret::new(
@@ -126,22 +167,91 @@ impl OauthSpec {
         if let Some(path) = spec.ca_cert.as_deref() {
             validate_credential_file(path, "OAuth caCert").await?;
         }
-        let provider = ProviderConfig::OidcClientCredentials(OidcProviderConfig {
-            token_endpoint_url: spec.token_endpoint_url.clone(),
-            issuer: spec.issuer.clone(),
-            client_id,
-            client_secret,
-            client_auth: spec.client_auth,
-            scope: spec.scope.clone(),
-            audience: spec.audience.clone(),
-            extra_params: spec.extra_params.clone(),
-            ca_cert: spec.ca_cert.clone(),
-            allow_insecure_http: spec.allow_insecure_http,
-        });
-        Ok(OauthConfig {
-            providers: [(name.to_owned(), provider)].into(),
-            cache: self.cache.clone(),
-        })
+        Ok(ProviderConfig::OidcClientCredentials(
+            CoreOidcProviderConfig {
+                token_endpoint_url: spec.token_endpoint_url.clone(),
+                issuer: spec.issuer.clone(),
+                client_id,
+                client_secret,
+                client_auth: spec.client_auth,
+                scope: spec.scope.clone(),
+                audience: spec.audience.clone(),
+                extra_params: spec.extra_params.clone(),
+                ca_cert: spec.ca_cert.clone(),
+                allow_insecure_http: spec.allow_insecure_http,
+            },
+        ))
+    }
+
+    async fn resolve_azure_managed_identity_provider(
+        &self,
+        provider: OidcProviderConfig,
+    ) -> Result<ProviderConfig> {
+        let provider_spec = provider;
+        let OidcProviderConfig::AzureManagedIdentity(spec) = provider_spec else {
+            return Err(Error::config(
+                "OAuth provider is not an Azure managed identity provider",
+            ));
+        };
+        Ok(ProviderConfig::AzureManagedIdentity(
+            CoreAzureManagedIdentityConfig {
+                resource: spec.resource,
+                scope: spec.scope,
+                client_id: spec.client_id,
+                endpoint: spec.endpoint,
+            },
+        ))
+    }
+
+    async fn resolve_azure_workload_identity_provider(
+        &self,
+        spec: OidcProviderConfig,
+    ) -> Result<ProviderConfig> {
+        let provider_spec = spec;
+        let OidcProviderConfig::AzureWorkloadIdentity(spec) = provider_spec else {
+            return Err(Error::config(
+                "OAuth provider is not an Azure workload identity provider",
+            ));
+        };
+        Ok(ProviderConfig::AzureWorkloadIdentity(
+            CoreAzureWorkloadIdentityConfig {
+                scope: spec.scope,
+                tenant_id: spec.tenant_id,
+                client_id: spec.client_id,
+                token_file: spec.token_file,
+                authority_host: spec.authority_host,
+            },
+        ))
+    }
+
+    async fn resolve_file_provider(&self, provider: OidcProviderConfig) -> Result<ProviderConfig> {
+        let provider_spec = provider;
+        let OidcProviderConfig::File(spec) = provider_spec else {
+            return Err(Error::config("OAuth provider is not a file-based provider"));
+        };
+        validate_credential_file(&spec.path, "OAuth file path").await?;
+        if let Some(expires_at_file) = spec.expires_at_file.as_deref() {
+            validate_credential_file(expires_at_file, "OAuth expiresAtFile").await?;
+        }
+        Ok(ProviderConfig::File(CoreFileProviderConfig {
+            path: spec.path.clone(),
+            expires_at_file: spec.expires_at_file.clone(),
+        }))
+    }
+
+    async fn resolve_static_provider(
+        &self,
+        provider: OidcProviderConfig,
+    ) -> Result<ProviderConfig> {
+        let provider_spec = provider;
+        let OidcProviderConfig::Static(spec) = provider_spec else {
+            return Err(Error::config(
+                "OAuth provider is not a static token provider",
+            ));
+        };
+        Ok(ProviderConfig::Static(CoreStaticProviderConfig {
+            token: spec.token.clone(),
+        }))
     }
 }
 
@@ -156,9 +266,37 @@ fn client_auth_schema(_: &mut schemars::SchemaGenerator) -> Schema {
     schemars::json_schema!({"type": "string", "enum": ["basic", "post"]})
 }
 
+/// `oauth.providers.<name>`.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum OidcProviderConfig {
+    /// RFC 6749 client credentials (Entra ID, Okta, Keycloak, ...).
+    OidcClientCredentials(OidcClientProviderConfig),
+    /// Azure managed identity through IMDS (VMs, VMSS, AKS pod identity).
+    AzureManagedIdentity(AzureManagedIdentityConfig),
+    /// Azure workload identity: federated token exchange (AKS).
+    AzureWorkloadIdentity(AzureWorkloadIdentityConfig),
+    /// A token file kept fresh by something else.
+    File(FileProviderConfig),
+    /// A fixed token. Tests only.
+    Static(StaticProviderConfig),
+}
+
+impl OidcProviderConfig {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            OidcProviderConfig::OidcClientCredentials(_) => "oidc_client_credentials",
+            OidcProviderConfig::AzureManagedIdentity(_) => "azure_managed_identity",
+            OidcProviderConfig::AzureWorkloadIdentity(_) => "azure_workload_identity",
+            OidcProviderConfig::File(_) => "file",
+            OidcProviderConfig::Static(_) => "static",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct OperatorOidcProviderConfig {
+pub struct OidcClientProviderConfig {
     /// The token endpoint. Set exactly one of `tokenEndpointUrl` and `issuer`.
     #[serde(default)]
     pub token_endpoint_url: Option<String>,
@@ -189,6 +327,62 @@ pub struct OperatorOidcProviderConfig {
     /// clear text; for isolated test networks only.
     #[serde(default)]
     pub allow_insecure_http: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct AzureManagedIdentityConfig {
+    /// The resource (`api://<app id>`). Or give `scope`.
+    #[serde(default)]
+    pub resource: Option<String>,
+    /// An Entra scope (`api://<app id>/.default`); `/.default` is dropped to
+    /// form the resource.
+    #[serde(default)]
+    pub scope: Option<String>,
+    /// Client ID of a user-assigned managed identity. Unset: the
+    /// system-assigned identity.
+    #[serde(default)]
+    pub client_id: Option<String>,
+    /// Override the IMDS token endpoint (tests, proxies).
+    #[serde(default)]
+    pub endpoint: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct AzureWorkloadIdentityConfig {
+    /// The Entra scope (`api://<app id>/.default`).
+    pub scope: String,
+    /// Default `AZURE_TENANT_ID`.
+    #[serde(default)]
+    pub tenant_id: Option<String>,
+    /// Default `AZURE_CLIENT_ID`.
+    #[serde(default)]
+    pub client_id: Option<String>,
+    /// Default `AZURE_FEDERATED_TOKEN_FILE`.
+    #[serde(default)]
+    pub token_file: Option<PathBuf>,
+    /// Default `AZURE_AUTHORITY_HOST`, else `https://login.microsoftonline.com/`.
+    #[serde(default)]
+    pub authority_host: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct FileProviderConfig {
+    /// Read on every refresh; surrounding whitespace is trimmed.
+    pub path: PathBuf,
+    /// Optional file holding the expiry (RFC 3339 or Unix seconds). Unset:
+    /// the JWT `exp` claim, if any.
+    #[serde(default)]
+    pub expires_at_file: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StaticProviderConfig {
+    #[schemars(with = "String")]
+    pub token: Secret,
 }
 
 pub(super) async fn read_credential_file(path: &Path, field: &str) -> Result<String> {
