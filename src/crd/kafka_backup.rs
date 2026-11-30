@@ -1,16 +1,15 @@
 //! KafkaBackup Custom Resource Definition
 
+use std::time::Duration;
+
 use chrono::{DateTime, Utc};
-use kafka_backup_core::schema_registry::{
-    SchemaBackupOptions, SchemaConnectionConfig, SchemaRegistryTls,
-};
 use kube::CustomResource;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::adapters::{registry_auth_schema, OauthClusterBinding, OauthSpec, RegistryAuthSpec};
 
-use crate::adapters::convert_struct_to_crd_json_schema;
+use crate::crd::kafka_restore::{SchemaRegistryConnectionConfig, SchemaRegistryTls};
 
 /// KafkaBackup resource specification
 #[derive(CustomResource, Clone, Debug, Deserialize, Serialize, JsonSchema)]
@@ -350,18 +349,77 @@ pub struct SchemaRegistryBackupConfig {
 
     /// Server certificate verification.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(schema_with = "convert_struct_to_crd_json_schema")]
     pub tls: Option<SchemaRegistryTls>,
 
     /// Timeouts, retries and the rate limit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(schema_with = "convert_struct_to_crd_json_schema")]
-    pub connection: Option<SchemaConnectionConfig>,
+    pub connection: Option<SchemaRegistryConnectionConfig>,
 
     /// What a backup captures.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(schema_with = "convert_struct_to_crd_json_schema")]
-    pub backup_options: Option<SchemaBackupOptions>,
+    pub backup_options: Option<SchemaRegistryBackupOptions>,
+}
+
+// Note: This is a direct copy of the 'kafka_backup_core::schema_registry::SchemaBackupOptions'
+// structure. Without it, these fields are not included in the generated CRD
+// schema due to Rust's orphan rule requiring that either the trait or type for
+// which the trait is being implemented must be defined in the same crate as
+// the impl. More info on the orphan rule:
+// https://doc.rust-lang.org/reference/items/implementations.html#orphan-rules
+/// Schema Registry backup options.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct SchemaRegistryBackupOptions {
+    /// Subjects to capture (glob patterns). Default `["*"]`.
+    #[serde(default = "default_subject_patterns")]
+    pub subjects: Vec<String>,
+
+    /// Subjects to leave out (glob patterns).
+    #[serde(default)]
+    pub exclude: Vec<String>,
+
+    /// Capture soft-deleted subjects and versions (default true). They hold
+    /// schema IDs that records in the backup may still carry; the restore
+    /// registers them with their original IDs and soft-deletes them again.
+    #[serde(default = "default_true")]
+    pub include_soft_deleted: bool,
+
+    /// `all` (default) or `latest`.
+    #[serde(default)]
+    pub include_versions: SchemaVersionSelection,
+
+    /// Also capture the versions that captured schemas reference when their
+    /// subject is outside the filter (or, with `latest`, an older version),
+    /// so every reference resolves on restore (default true).
+    #[serde(default = "default_true")]
+    pub include_references: bool,
+
+    /// A snapshot that could not be completed is always marked incomplete
+    /// and cannot be restored. With `fail_on_partial: true` the backup
+    /// command also fails; with `false` (default) the Kafka data backup's
+    /// result decides the exit status and the failure is logged as an error.
+    /// `backup --schema-only` always fails on an incomplete snapshot.
+    #[serde(default)]
+    pub fail_on_partial: bool,
+
+    /// How often a continuous backup (`backup.continuous: true`) takes a new
+    /// snapshot. Humantime duration (`15m`, `1h`, `90s`); default 15m.
+    /// One-shot backups snapshot once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot_interval: Option<Duration>,
+}
+
+fn default_subject_patterns() -> Vec<String> {
+    vec!["*".to_string()]
+}
+
+/// `schema_registry.backup.include_versions`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum SchemaVersionSelection {
+    #[default]
+    All,
+    Latest,
 }
 
 /// Storage specification

@@ -180,27 +180,97 @@ async fn backup_and_restore_resolve_oauth_providers_from_spec() {
 }
 
 #[tokio::test]
+async fn schema_registry_tls_and_connection_reach_core_for_backup_and_restore() {
+    let ca = tempfile::NamedTempFile::new().unwrap();
+    let overrides = json!({
+        "schemaRegistry": {
+            "url": "https://registry.example",
+            "tls": {"ca_cert": ca.path()},
+            "connection": {
+                "timeout_ms": 2000,
+                "max_retries": 0,
+                "retry_backoff_ms": 250,
+                "rate_limit_rps": 12
+            }
+        }
+    });
+    let backup = resolved_backup(overrides.clone()).await;
+    let restore = KafkaRestore::new("restore", restore_spec(overrides).unwrap());
+    let restore = build_restore_config(&restore, &test_client(), "default")
+        .await
+        .unwrap();
+
+    for resolved in [backup.schema_registry, restore.schema_registry] {
+        let registry = resolved.unwrap().registry;
+        assert_eq!(registry.tls.unwrap().ca_cert.as_deref(), ca.path().to_str());
+        let connection = registry.connection.unwrap();
+        assert_eq!(connection.timeout_ms, 2000);
+        assert_eq!(connection.max_retries, 0);
+        assert_eq!(connection.retry_backoff_ms, 250);
+        assert_eq!(connection.rate_limit_rps, 12);
+    }
+}
+
+#[tokio::test]
 async fn schema_registry_backup_options_reach_core() {
     let resolved = resolved_backup(json!({
         "schemaRegistry": {
             "url": "https://registry.example",
             "connection": {"timeout_ms": 2000},
-            "backupOptions": {"subjects": ["orders-*"], "snapshot_interval": "42s"}
+            "backupOptions": {
+                "subjects": ["orders-*"],
+                "exclude": ["orders-test"],
+                "includeSoftDeleted": false,
+                "includeVersions": "latest",
+                "includeReferences": false,
+                "failOnPartial": true,
+                "snapshotInterval": {"secs": 42, "nanos": 123}
+            }
         }
     }))
     .await;
     let config = core_backup(&resolved);
     let registry = config.schema_registry.unwrap();
     assert_eq!(registry.connection.as_ref().unwrap().timeout_ms, 2000);
-    assert_eq!(registry.backup_options().subjects, ["orders-*"]);
+    let options = registry.backup_options();
+    assert_eq!(options.subjects, ["orders-*"]);
+    assert_eq!(options.exclude, ["orders-test"]);
+    assert!(!options.include_soft_deleted);
     assert_eq!(
-        registry
-            .backup_options()
-            .snapshot_interval_or_default()
-            .as_secs(),
-        42
+        options.include_versions,
+        kafka_backup_core::schema_registry::VersionSelection::Latest
+    );
+    assert!(!options.include_references);
+    assert!(options.fail_on_partial);
+    assert_eq!(
+        options.snapshot_interval,
+        Some(std::time::Duration::new(42, 123))
     );
     assert!(config.oauth.is_none());
+}
+
+#[tokio::test]
+async fn schema_registry_backup_option_defaults_reach_core() {
+    for options in [None, Some(json!({}))] {
+        let mut registry = json!({"url": "https://registry.example"});
+        if let Some(options) = &options {
+            registry["backupOptions"] = options.clone();
+        }
+        let resolved = resolved_backup(json!({"schemaRegistry": registry})).await;
+        let registry = core_backup(&resolved).schema_registry.unwrap();
+        assert_eq!(registry.backup.is_some(), options.is_some());
+        let options = registry.backup_options();
+        assert_eq!(options.subjects, ["*"]);
+        assert!(options.exclude.is_empty());
+        assert!(options.include_soft_deleted);
+        assert_eq!(
+            options.include_versions,
+            kafka_backup_core::schema_registry::VersionSelection::All
+        );
+        assert!(options.include_references);
+        assert!(!options.fail_on_partial);
+        assert!(options.snapshot_interval.is_none());
+    }
 }
 
 #[test]
@@ -244,7 +314,7 @@ async fn backup_rejects_zero_registry_snapshot_interval() {
         "backup",
         backup_spec(json!({
             "continuous": true,
-            "schemaRegistry": {"url": "https://registry.example"}
+            "schemaRegistry": {"url": "https://registry.example", "backupOptions": {}}
         }))
         .unwrap(),
     );
@@ -254,7 +324,8 @@ async fn backup_rejects_zero_registry_snapshot_interval() {
         .as_mut()
         .unwrap()
         .backup_options
-        .get_or_insert_with(Default::default)
+        .as_mut()
+        .unwrap()
         .snapshot_interval = Some(std::time::Duration::ZERO);
     let error = build_backup_config(&backup, &test_client(), "default")
         .await
@@ -276,7 +347,16 @@ async fn restore_registry_options_and_effective_dry_run_reach_core() {
             "kafkaCluster": {"bootstrapServers": ["kafka:9092"]},
             "schemaRegistry": {
                 "url": "https://target-registry.example",
-                "restoreOptions": {"strategy": "into_existing", "rewrite_ids": true, "dry_run": true}
+                "restoreOptions": {
+                    "strategy": "into_existing",
+                    "rewriteIds": true,
+                    "restoreSoftDeleted": false,
+                    "restoreGlobalConfig": true,
+                    "verify": false,
+                    "maxSchemaVersions": 123,
+                    "subjectMapping": {"orders": "restored-orders"},
+                    "dryRun": true
+                }
             }
         }
     }))
@@ -292,7 +372,18 @@ async fn restore_registry_options_and_effective_dry_run_reach_core() {
     assert!(config.restore.unwrap().dry_run);
     let registry = config.schema_registry.unwrap();
     assert_eq!(registry.url, "https://target-registry.example");
-    assert!(registry.restore_options().rewrite_ids);
+    let options = registry.restore_options();
+    assert_eq!(
+        options.strategy,
+        kafka_backup_core::schema_registry::SchemaRestoreStrategy::IntoExisting
+    );
+    assert!(options.rewrite_ids);
+    assert!(!options.restore_soft_deleted);
+    assert_eq!(options.restore_global_config, Some(true));
+    assert!(!options.verify);
+    assert_eq!(options.max_schema_versions, Some(123));
+    assert_eq!(options.subject_mapping["orders"], "restored-orders");
+    assert!(options.dry_run);
 }
 
 #[tokio::test]

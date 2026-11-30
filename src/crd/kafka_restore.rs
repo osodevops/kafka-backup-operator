@@ -1,9 +1,6 @@
 //! KafkaRestore Custom Resource Definition
 
 use chrono::{DateTime, Utc};
-use kafka_backup_core::schema_registry::{
-    SchemaConnectionConfig, SchemaRegistryTls, SchemaRestoreOptions,
-};
 use kube::CustomResource;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -11,7 +8,6 @@ use serde::{Deserialize, Serialize};
 use crate::adapters::{registry_auth_schema, OauthSpec, RegistryAuthSpec};
 
 use super::{CircuitBreakerSpec, Condition, KafkaClusterSpec, RateLimitingSpec, StorageSpec};
-use crate::adapters::convert_struct_to_crd_json_schema;
 
 /// KafkaRestore resource specification
 #[derive(CustomResource, Clone, Debug, Deserialize, Serialize, JsonSchema)]
@@ -311,18 +307,156 @@ pub struct SchemaRegistryRestoreConfig {
 
     /// Server certificate verification.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(schema_with = "convert_struct_to_crd_json_schema")]
     pub tls: Option<SchemaRegistryTls>,
 
     /// Timeouts, retries and the rate limit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(schema_with = "convert_struct_to_crd_json_schema")]
-    pub connection: Option<SchemaConnectionConfig>,
+    pub connection: Option<SchemaRegistryConnectionConfig>,
 
     /// How schemas are restored into the target registry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(schema_with = "convert_struct_to_crd_json_schema")]
-    pub restore_options: Option<SchemaRestoreOptions>,
+    pub restore_options: Option<SchemaRegistryRestoreOptions>,
+}
+
+/// `schema_registry.tls`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SchemaRegistryTls {
+    /// Path to a PEM CA certificate that signs the registry's certificate.
+    #[serde(default)]
+    pub ca_cert: Option<String>,
+}
+
+/// `schema_registry.connection`.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SchemaRegistryConnectionConfig {
+    /// Request timeout in milliseconds (default 30000).
+    #[serde(default = "default_timeout_ms")]
+    pub timeout_ms: u64,
+
+    /// Retries of a read after a 429, a 5xx or a connection error
+    /// (default 3). Writes are never retried blindly.
+    #[serde(default = "default_max_retries")]
+    pub max_retries: u32,
+
+    /// First retry backoff in milliseconds; doubles per attempt (default 1000).
+    #[serde(default = "default_retry_backoff_ms")]
+    pub retry_backoff_ms: u64,
+
+    /// Maximum requests per second (default 25).
+    #[serde(default = "default_rate_limit_rps")]
+    pub rate_limit_rps: u32,
+}
+
+fn default_timeout_ms() -> u64 {
+    30_000
+}
+
+fn default_max_retries() -> u32 {
+    3
+}
+
+fn default_retry_backoff_ms() -> u64 {
+    1_000
+}
+
+fn default_rate_limit_rps() -> u32 {
+    25
+}
+
+impl Default for SchemaRegistryConnectionConfig {
+    fn default() -> Self {
+        Self {
+            timeout_ms: default_timeout_ms(),
+            max_retries: default_max_retries(),
+            retry_backoff_ms: default_retry_backoff_ms(),
+            rate_limit_rps: default_rate_limit_rps(),
+        }
+    }
+}
+
+// Note: This is a direct copy of the 'kafka_backup_core::schema_registry::SchemaRestoreOptions'
+// structure. Without it, these fields are not included in the generated CRD
+// schema due to Rust's orphan rule requiring that either the trait or type for
+// which the trait is being implemented must be defined in the same crate as
+// the impl. More info on the orphan rule:
+// https://doc.rust-lang.org/reference/items/implementations.html#orphan-rules
+/// `schema_registry.restore`. The registry in `schema_registry.url` is the
+/// target. `restore` and `three-phase-restore` restore it before the
+/// records; `restore --schema-only` restores only the registry.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct SchemaRegistryRestoreOptions {
+    /// `preserve_ids` (default) or `into_existing`.
+    #[serde(default)]
+    pub strategy: SchemaRestoreStrategy,
+
+    /// `into_existing` only. When an original ID or version is held by a
+    /// different schema, register the schema normally (new ID) and rewrite
+    /// the schema IDs in the restored Confluent wire-format records
+    /// (`restore.rewrite_schema_ids`, limited to the restored topics unless
+    /// `restore.schema_id_rewrite_topics` is set). Off (strict): any such
+    /// conflict fails the restore before the target is changed.
+    #[serde(default)]
+    pub rewrite_ids: bool,
+
+    /// Register versions that were soft-deleted in the source with their
+    /// original IDs and version numbers, then soft-delete them again
+    /// (default true). Off: soft-deleted versions are not restored.
+    #[serde(default = "default_true")]
+    pub restore_soft_deleted: bool,
+
+    /// Apply the backup's global (and context) compatibility and mode.
+    /// Default: true for `preserve_ids`, false for `into_existing` (a shared
+    /// registry keeps its own global settings).
+    #[serde(default)]
+    pub restore_global_config: Option<bool>,
+
+    /// After the restore, check that every restored (subject, version)
+    /// resolves to the expected ID, an identical schema, the same references
+    /// and the same deleted state, and that subject compatibility and mode
+    /// match the backup (default true).
+    #[serde(default = "default_true")]
+    pub verify: bool,
+
+    /// The target's schema version limit, if it has one. Confluent Cloud
+    /// Stream Governance packages count soft-deleted versions. The restore
+    /// fails before any change when it would exceed the limit. The Schema
+    /// Registry API does not expose the limit, so it cannot be detected.
+    #[serde(default)]
+    pub max_schema_versions: Option<u64>,
+
+    /// Subject renames (source -> target). Applied to references too.
+    #[serde(default)]
+    pub subject_mapping: std::collections::HashMap<String, String>,
+
+    /// Plan only: report what would be registered, skipped, rewritten or in
+    /// conflict, and change nothing. `restore.dry_run` implies it.
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+/// How the Schema Registry restore treats the target registry.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SchemaRestoreStrategy {
+    /// The target must be empty (no subjects, soft-deleted included). The
+    /// registry and each context are put in IMPORT mode; every version is
+    /// registered with its original ID and version number; compatibility and
+    /// modes are restored. A target that already holds exactly this backup
+    /// (a re-run) is left unchanged. Resume a partly failed run with
+    /// `into_existing`.
+    #[default]
+    PreserveIds,
+
+    /// The target already has schemas (for example a shared Confluent Cloud
+    /// environment). Per version: the same ID with an identical schema is
+    /// skipped; a free ID and version is registered under subject-level
+    /// IMPORT mode; an ID or version held by a different schema is a
+    /// conflict (strict: the restore fails before any change; `rewrite_ids`:
+    /// registered with a new ID). Never overwrites a version.
+    IntoExisting,
 }
 
 /// KafkaRestore status

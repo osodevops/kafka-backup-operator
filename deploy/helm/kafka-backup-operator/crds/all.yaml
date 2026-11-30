@@ -545,20 +545,115 @@ spec:
                       rule: "self.type == 'oauth' ? has(self.provider) : !has(self.provider) && !has(self.target_sr_cluster) && !has(self.identity_pool_id)"
                   backupOptions:
                     description: What a backup captures.
+                    nullable: true
+                    properties:
+                      exclude:
+                        default: []
+                        description: Subjects to leave out (glob patterns).
+                        items:
+                          type: string
+                        type: array
+                      failOnPartial:
+                        default: false
+                        description: |-
+                          A snapshot that could not be completed is always marked incomplete
+                          and cannot be restored. With `fail_on_partial: true` the backup
+                          command also fails; with `false` (default) the Kafka data backup's
+                          result decides the exit status and the failure is logged as an error.
+                          `backup --schema-only` always fails on an incomplete snapshot.
+                        type: boolean
+                      includeReferences:
+                        default: true
+                        description: |-
+                          Also capture the versions that captured schemas reference when their
+                          subject is outside the filter (or, with `latest`, an older version),
+                          so every reference resolves on restore (default true).
+                        type: boolean
+                      includeSoftDeleted:
+                        default: true
+                        description: |-
+                          Capture soft-deleted subjects and versions (default true). They hold
+                          schema IDs that records in the backup may still carry; the restore
+                          registers them with their original IDs and soft-deletes them again.
+                        type: boolean
+                      includeVersions:
+                        default: all
+                        description: "`all` (default) or `latest`."
+                        enum:
+                        - all
+                        - latest
+                        type: string
+                      snapshotInterval:
+                        description: |-
+                          How often a continuous backup (`backup.continuous: true`) takes a new
+                          snapshot. Humantime duration (`15m`, `1h`, `90s`); default 15m.
+                          One-shot backups snapshot once.
+                        nullable: true
+                        properties:
+                          nanos:
+                            format: uint32
+                            minimum: 0.0
+                            type: integer
+                          secs:
+                            format: uint64
+                            minimum: 0.0
+                            type: integer
+                        required:
+                        - nanos
+                        - secs
+                        type: object
+                      subjects:
+                        default:
+                        - "*"
+                        description: Subjects to capture (glob patterns). Default `["*"]`.
+                        items:
+                          type: string
+                        type: array
                     type: object
-                    x-kubernetes-preserve-unknown-fields: true
                   connection:
                     description: Timeouts, retries and the rate limit.
+                    nullable: true
+                    properties:
+                      max_retries:
+                        default: 3
+                        description: |-
+                          Retries of a read after a 429, a 5xx or a connection error
+                          (default 3). Writes are never retried blindly.
+                        format: uint32
+                        minimum: 0.0
+                        type: integer
+                      rate_limit_rps:
+                        default: 25
+                        description: Maximum requests per second (default 25).
+                        format: uint32
+                        minimum: 0.0
+                        type: integer
+                      retry_backoff_ms:
+                        default: 1000
+                        description: First retry backoff in milliseconds; doubles per attempt (default 1000).
+                        format: uint64
+                        minimum: 0.0
+                        type: integer
+                      timeout_ms:
+                        default: 30000
+                        description: Request timeout in milliseconds (default 30000).
+                        format: uint64
+                        minimum: 0.0
+                        type: integer
                     type: object
-                    x-kubernetes-preserve-unknown-fields: true
                   enabled:
                     default: true
                     description: Set to `false` to keep the section but skip the registry.
                     type: boolean
                   tls:
                     description: Server certificate verification.
+                    nullable: true
+                    properties:
+                      ca_cert:
+                        description: Path to a PEM CA certificate that signs the registry's certificate.
+                        nullable: true
+                        type: string
                     type: object
-                    x-kubernetes-preserve-unknown-fields: true
                   url:
                     description: Schema Registry URL, for example `https://schema-registry:8081`.
                     type: string
@@ -1782,20 +1877,114 @@ spec:
                       rule: "self.type == 'oauth' ? has(self.provider) : !has(self.provider) && !has(self.target_sr_cluster) && !has(self.identity_pool_id)"
                   connection:
                     description: Timeouts, retries and the rate limit.
+                    nullable: true
+                    properties:
+                      max_retries:
+                        default: 3
+                        description: |-
+                          Retries of a read after a 429, a 5xx or a connection error
+                          (default 3). Writes are never retried blindly.
+                        format: uint32
+                        minimum: 0.0
+                        type: integer
+                      rate_limit_rps:
+                        default: 25
+                        description: Maximum requests per second (default 25).
+                        format: uint32
+                        minimum: 0.0
+                        type: integer
+                      retry_backoff_ms:
+                        default: 1000
+                        description: First retry backoff in milliseconds; doubles per attempt (default 1000).
+                        format: uint64
+                        minimum: 0.0
+                        type: integer
+                      timeout_ms:
+                        default: 30000
+                        description: Request timeout in milliseconds (default 30000).
+                        format: uint64
+                        minimum: 0.0
+                        type: integer
                     type: object
-                    x-kubernetes-preserve-unknown-fields: true
                   enabled:
                     default: true
                     description: Set to `false` to keep the section but skip the registry.
                     type: boolean
                   restoreOptions:
                     description: How schemas are restored into the target registry.
+                    nullable: true
+                    properties:
+                      dryRun:
+                        default: false
+                        description: |-
+                          Plan only: report what would be registered, skipped, rewritten or in
+                          conflict, and change nothing. `restore.dry_run` implies it.
+                        type: boolean
+                      maxSchemaVersions:
+                        description: |-
+                          The target's schema version limit, if it has one. Confluent Cloud
+                          Stream Governance packages count soft-deleted versions. The restore
+                          fails before any change when it would exceed the limit. The Schema
+                          Registry API does not expose the limit, so it cannot be detected.
+                        format: uint64
+                        minimum: 0.0
+                        nullable: true
+                        type: integer
+                      restoreGlobalConfig:
+                        description: |-
+                          Apply the backup's global (and context) compatibility and mode.
+                          Default: true for `preserve_ids`, false for `into_existing` (a shared
+                          registry keeps its own global settings).
+                        nullable: true
+                        type: boolean
+                      restoreSoftDeleted:
+                        default: true
+                        description: |-
+                          Register versions that were soft-deleted in the source with their
+                          original IDs and version numbers, then soft-delete them again
+                          (default true). Off: soft-deleted versions are not restored.
+                        type: boolean
+                      rewriteIds:
+                        default: false
+                        description: |-
+                          `into_existing` only. When an original ID or version is held by a
+                          different schema, register the schema normally (new ID) and rewrite
+                          the schema IDs in the restored Confluent wire-format records
+                          (`restore.rewrite_schema_ids`, limited to the restored topics unless
+                          `restore.schema_id_rewrite_topics` is set). Off (strict): any such
+                          conflict fails the restore before the target is changed.
+                        type: boolean
+                      strategy:
+                        default: preserve_ids
+                        description: "`preserve_ids` (default) or `into_existing`."
+                        enum:
+                        - preserve_ids
+                        - into_existing
+                        type: string
+                      subjectMapping:
+                        additionalProperties:
+                          type: string
+                        default: {}
+                        description: Subject renames (source -> target). Applied to references too.
+                        type: object
+                      verify:
+                        default: true
+                        description: |-
+                          After the restore, check that every restored (subject, version)
+                          resolves to the expected ID, an identical schema, the same references
+                          and the same deleted state, and that subject compatibility and mode
+                          match the backup (default true).
+                        type: boolean
                     type: object
-                    x-kubernetes-preserve-unknown-fields: true
                   tls:
                     description: Server certificate verification.
+                    nullable: true
+                    properties:
+                      ca_cert:
+                        description: Path to a PEM CA certificate that signs the registry's certificate.
+                        nullable: true
+                        type: string
                     type: object
-                    x-kubernetes-preserve-unknown-fields: true
                   url:
                     description: Schema Registry URL, for example `https://schema-registry:8081`.
                     type: string

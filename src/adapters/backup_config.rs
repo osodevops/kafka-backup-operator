@@ -2,12 +2,16 @@
 //!
 //! Converts KafkaBackup CRD spec to kafka-backup-core configuration.
 
-use kafka_backup_core::{oauth::OauthConfig, schema_registry::SchemaRegistryConfig};
+use kafka_backup_core::{
+    oauth::OauthConfig,
+    schema_registry::{SchemaBackupOptions, SchemaRegistryConfig, VersionSelection},
+};
 use kube::Client;
 
 use crate::crd::{
     CheckpointSpec, CircuitBreakerSpec, KafkaBackup, KafkaBackupSpec, KafkaClusterSpec,
     KafkaConnectionSpec, MetricsSpec, OnMissingTopicPolicy, RateLimitingSpec,
+    SchemaVersionSelection,
 };
 use crate::error::{Error, Result};
 
@@ -159,9 +163,23 @@ pub(crate) async fn resolve_backup_registry(
         return Ok(None);
     };
     let mut registry = SchemaRegistryConfig::new(&section.url);
-    registry.tls = section.tls.clone();
-    registry.connection = section.connection.clone();
-    registry.backup = section.backup_options.clone();
+    registry.tls = section.tls.as_ref().map(Into::into);
+    registry.connection = section.connection.as_ref().map(Into::into);
+    registry.backup = section
+        .backup_options
+        .as_ref()
+        .map(|options| SchemaBackupOptions {
+            subjects: options.subjects.clone(),
+            exclude: options.exclude.clone(),
+            include_soft_deleted: options.include_soft_deleted,
+            include_versions: match options.include_versions {
+                SchemaVersionSelection::All => VersionSelection::All,
+                SchemaVersionSelection::Latest => VersionSelection::Latest,
+            },
+            include_references: options.include_references,
+            fail_on_partial: options.fail_on_partial,
+            snapshot_interval: options.snapshot_interval,
+        });
     if registry
         .backup_options()
         .snapshot_interval_or_default()

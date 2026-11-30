@@ -6,11 +6,15 @@ use std::path::Path;
 
 use kafka_backup_core::{
     oauth::{config::OauthConfig, Secret},
-    schema_registry::{SchemaRegistryAuth, SchemaRegistryConfig, SchemaRegistryOAuth},
+    schema_registry::{
+        SchemaConnectionConfig, SchemaRegistryAuth, SchemaRegistryConfig, SchemaRegistryOAuth,
+        SchemaRegistryTls as CoreSchemaRegistryTls,
+    },
 };
 use serde::{Deserialize, Serialize};
 
 use super::oauth::{read_credential_file, validate_credential_file, OauthSpec};
+use crate::crd::{SchemaRegistryConnectionConfig, SchemaRegistryTls};
 use crate::error::{Error, Result};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -65,6 +69,25 @@ pub(crate) fn registry_auth_schema(_: &mut schemars::SchemaGenerator) -> schemar
             }
         ]
     })
+}
+
+impl From<&SchemaRegistryTls> for CoreSchemaRegistryTls {
+    fn from(tls: &SchemaRegistryTls) -> Self {
+        Self {
+            ca_cert: tls.ca_cert.clone(),
+        }
+    }
+}
+
+impl From<&SchemaRegistryConnectionConfig> for SchemaConnectionConfig {
+    fn from(connection: &SchemaRegistryConnectionConfig) -> Self {
+        Self {
+            timeout_ms: connection.timeout_ms,
+            max_retries: connection.max_retries,
+            retry_backoff_ms: connection.retry_backoff_ms,
+            rate_limit_rps: connection.rate_limit_rps,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]

@@ -4,12 +4,14 @@
 
 use std::collections::HashMap;
 
-use kafka_backup_core::schema_registry::SchemaRegistryConfig;
+use kafka_backup_core::schema_registry::{
+    SchemaRegistryConfig, SchemaRestoreOptions, SchemaRestoreStrategy as CoreSchemaRestoreStrategy,
+};
 use kube::Client;
 
 use crate::crd::{
     BackupRef, HeaderPreflightPolicy, KafkaRestore, KafkaRestoreSpec, OffsetResetSpec, PitrSpec,
-    RollbackSpec, TopicRepartitioningSpec,
+    RollbackSpec, SchemaRestoreStrategy, TopicRepartitioningSpec,
 };
 use crate::error::Result;
 
@@ -136,9 +138,24 @@ pub(crate) async fn resolve_restore_registry(
         return Ok(None);
     };
     let mut registry = SchemaRegistryConfig::new(&section.url);
-    registry.tls = section.tls.clone();
-    registry.connection = section.connection.clone();
-    registry.restore = section.restore_options.clone();
+    registry.tls = section.tls.as_ref().map(Into::into);
+    registry.connection = section.connection.as_ref().map(Into::into);
+    registry.restore = section
+        .restore_options
+        .as_ref()
+        .map(|options| SchemaRestoreOptions {
+            strategy: match options.strategy {
+                SchemaRestoreStrategy::PreserveIds => CoreSchemaRestoreStrategy::PreserveIds,
+                SchemaRestoreStrategy::IntoExisting => CoreSchemaRestoreStrategy::IntoExisting,
+            },
+            rewrite_ids: options.rewrite_ids,
+            restore_soft_deleted: options.restore_soft_deleted,
+            restore_global_config: options.restore_global_config,
+            verify: options.verify,
+            max_schema_versions: options.max_schema_versions,
+            subject_mapping: options.subject_mapping.clone(),
+            dry_run: options.dry_run,
+        });
     resolve_registry(registry, section.auth.as_ref(), spec.oauth.as_ref())
         .await
         .map(Some)
