@@ -551,8 +551,8 @@ schemaRegistry:
     timeout_ms: 10000
   backupOptions:
     subjects: ["orders-*"]
-    snapshot_interval: 15m
-    fail_on_partial: true
+    snapshotInterval: {secs: 900, nanos: 0}
+    failOnPartial: true
 ```
 
 In the `KafkaRestore` resource, configure the **target** registry:
@@ -562,18 +562,26 @@ schemaRegistry:
   url: https://target-registry.example.com
   restoreOptions:
     strategy: into_existing
-    rewrite_ids: true
+    rewriteIds: true
 ```
 
-The operator restores schemas before Kafka records and stops if the registry
-restore fails. Either `spec.dryRun` or an enabled registry's
-`restoreOptions.dry_run` makes the whole restore validation-only; it does not
-preview or write to either service. Omitting `schemaRegistry` or setting
+The operator validates the selected Kafka archive and required tracking headers
+before changing the registry, then restores schemas before Kafka records. It
+stops if either preflight or the registry restore fails. Either `spec.dryRun`
+or an enabled registry's `restoreOptions.dryRun` makes the whole restore
+validation-only; it does not preview or write to either service.
+Omitting `schemaRegistry` or setting
 `enabled: false` leaves the registry out of the operation. Registry options use
-the core library's snake_case keys. Continuous backups take periodic snapshots
-and a final snapshot; one-shot backups take a single snapshot. With
-`fail_on_partial: false` (default), registry snapshot failures are logged and
-do not fail an otherwise successful Kafka backup.
+camelCase keys in `backupOptions` and `restoreOptions`; connection, TLS and
+OAuth binding fields retain their documented snake_case keys. Snapshot intervals
+use duration objects such as `{secs: 900, nanos: 0}` (15 minutes), not `15m`.
+Continuous backups take periodic snapshots and a final snapshot; one-shot
+backups take a single snapshot. With
+`failOnPartial: false` (default), registry snapshot failures are logged and
+do not fail an otherwise successful Kafka backup. With `failOnPartial: true`,
+a failed periodic snapshot promptly requests graceful Kafka backup shutdown,
+and the backup is marked Failed after cleanup; it does not wait for the
+continuous backup to finish naturally or attempt a final registry refresh.
 
 For OAuth, select a named provider in `spec.schemaRegistry.auth` and define it
 under `spec.oauth.providers` on either resource. This example uses a Secret

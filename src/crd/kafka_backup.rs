@@ -399,15 +399,16 @@ pub struct SchemaRegistryBackupOptions {
     pub include_references: bool,
 
     /// A snapshot that could not be completed is always marked incomplete
-    /// and cannot be restored. With `fail_on_partial: true` the backup
-    /// command also fails; with `false` (default) the Kafka data backup's
+    /// and cannot be restored. With `failOnPartial: true` the backup
+    /// also fails; a failed periodic snapshot stops a continuous Kafka backup
+    /// gracefully. With `false` (default) the Kafka data backup's
     /// result decides the exit status and the failure is logged as an error.
     /// `backup --schema-only` always fails on an incomplete snapshot.
     #[serde(default)]
     pub fail_on_partial: bool,
 
-    /// How often a continuous backup (`backup.continuous: true`) takes a new
-    /// snapshot. Humantime duration (`15m`, `1h`, `90s`); default 15m.
+    /// How often a continuous backup (`backupOptions.continuous: true`) takes a new
+    /// snapshot. Duration object (`{secs: 900, nanos: 0}`); default 15 minutes.
     /// One-shot backups snapshot once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot_interval: Option<Duration>,

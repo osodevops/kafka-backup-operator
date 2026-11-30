@@ -7,6 +7,7 @@
 //! - Status updates
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -25,6 +26,7 @@ use kube::{
 };
 use serde_json::json;
 use std::str::FromStr;
+use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
 use super::status;
@@ -710,27 +712,208 @@ mod registry_tests {
             .unwrap()
             .fail_on_partial = true;
         assert!(snapshot_apicurio(&config, &storage).await.is_err());
+
+        for apicurio in [false, true] {
+            let stop_snapshots = CancellationToken::new();
+            let stop_backup = CancellationToken::new();
+            let (shutdown, _) = tokio::sync::broadcast::channel(1);
+            let run = async {
+                // Exercise cancellation before the engine has subscribed.
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                let mut receiver = shutdown.subscribe();
+                receiver.recv().await.unwrap();
+                Ok::<_, Error>("flushed")
+            };
+            let backup = run_with_graceful_stop(run, &stop_backup, shutdown.clone(), "test");
+            let periodic = run_periodic_snapshots(
+                Duration::from_millis(10),
+                &stop_snapshots,
+                &stop_backup,
+                || async {
+                    if apicurio {
+                        snapshot_apicurio(&config, &storage).await
+                    } else {
+                        snapshot_registry(&config, &storage).await
+                    }
+                },
+            );
+            let peer = run_periodic_snapshots(
+                Duration::from_secs(60),
+                &stop_snapshots,
+                &stop_backup,
+                || async { Ok(()) },
+            );
+            let (backup, periodic, peer) = tokio::time::timeout(Duration::from_secs(3), async {
+                tokio::join!(backup, periodic, peer)
+            })
+            .await
+            .expect("fatal snapshot must stop the engine and both periodic loops");
+            assert_eq!(backup.unwrap(), "flushed");
+            let error = periodic.unwrap_err().to_string();
+            assert!(
+                error.contains(if apicurio {
+                    "Apicurio Registry snapshot failed"
+                } else {
+                    "Schema Registry snapshot failed"
+                }),
+                "{error}"
+            );
+            peer.unwrap();
+        }
+
+        config
+            .schema_registry
+            .as_mut()
+            .unwrap()
+            .backup
+            .as_mut()
+            .unwrap()
+            .fail_on_partial = false;
+        config
+            .apicurio_registry
+            .as_mut()
+            .unwrap()
+            .backup
+            .as_mut()
+            .unwrap()
+            .fail_on_partial = false;
+        for apicurio in [false, true] {
+            let stop_snapshots = CancellationToken::new();
+            let stop_backup = CancellationToken::new();
+            let attempts = std::sync::atomic::AtomicUsize::new(0);
+            tokio::time::timeout(
+                Duration::from_secs(3),
+                run_periodic_snapshots(
+                    Duration::from_millis(10),
+                    &stop_snapshots,
+                    &stop_backup,
+                    || async {
+                        let result = if apicurio {
+                            snapshot_apicurio(&config, &storage).await
+                        } else {
+                            snapshot_registry(&config, &storage).await
+                        };
+                        if attempts.fetch_add(1, Ordering::SeqCst) == 1 {
+                            stop_snapshots.cancel();
+                        }
+                        result
+                    },
+                ),
+            )
+            .await
+            .expect("nonfatal snapshot errors must not stop periodic refreshes")
+            .unwrap();
+            assert_eq!(attempts.load(Ordering::SeqCst), 2);
+            assert!(!stop_backup.is_cancelled());
+        }
         mock.abort();
     }
+
+    #[tokio::test]
+    async fn completed_backup_stops_periodic_snapshots_without_requesting_shutdown() {
+        let stop_snapshots = CancellationToken::new();
+        let stop_backup = CancellationToken::new();
+        let (shutdown, mut receiver) = tokio::sync::broadcast::channel(1);
+        let backup = async {
+            let result = run_with_graceful_stop(
+                async { Ok::<_, Error>(()) },
+                &stop_backup,
+                shutdown,
+                "test",
+            )
+            .await;
+            stop_snapshots.cancel();
+            result
+        };
+        let periodic = run_periodic_snapshots(
+            Duration::from_secs(60),
+            &stop_snapshots,
+            &stop_backup,
+            || async { panic!("completed backup must not start a snapshot") },
+        );
+        let (backup, periodic) = tokio::join!(backup, periodic);
+        backup.unwrap();
+        periodic.unwrap();
+        assert!(!stop_backup.is_cancelled());
+        assert!(receiver.try_recv().is_err());
+    }
 }
+
+async fn run_periodic_snapshots<F, S>(
+    interval: Duration,
+    stop_snapshots: &CancellationToken,
+    stop_backup: &CancellationToken,
+    mut snapshot: F,
+) -> Result<()>
+where
+    F: FnMut() -> S,
+    S: Future<Output = Result<()>>,
+{
+    let mut ticker = tokio::time::interval(interval);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {
+            biased;
+            _ = stop_snapshots.cancelled() => return Ok(()),
+            _ = ticker.tick() => {
+                if let Err(error) = snapshot().await {
+                    stop_backup.cancel();
+                    stop_snapshots.cancel();
+                    return Err(error);
+                }
+            }
+        }
+    }
+}
+
+async fn run_with_graceful_stop<F: Future>(
+    run: F,
+    stop: &CancellationToken,
+    shutdown: tokio::sync::broadcast::Sender<()>,
+    name: &str,
+) -> F::Output {
+    tokio::pin!(run);
+    tokio::select! {
+        biased;
+        result = &mut run => return result,
+        _ = stop.cancelled() => {}
+    }
+    info!(%name, "Stopping the running backup engine gracefully");
+    // The engine subscribes after asynchronous startup work. Retry until its
+    // receiver exists so an early snapshot failure cannot lose the stop signal.
+    let mut retry = tokio::time::interval(Duration::from_millis(100));
+    loop {
+        tokio::select! {
+            biased;
+            result = &mut run => return result,
+            _ = retry.tick() => {
+                if shutdown.send(()).is_ok() {
+                    return run.await;
+                }
+            }
+        }
+    }
+}
+
 async fn run_backup_engine(
     config: Config,
     prometheus: Option<Arc<PrometheusMetrics>>,
     name: &str,
+    stop: &CancellationToken,
 ) -> Result<MetricsReport> {
     let engine = BackupEngine::new_with_metrics(config, prometheus)
         .await
         .map_err(|e| Error::core(format!("Failed to create backup engine: {e}")))?;
     let stop_forwarder = crate::shutdown::current().map(|shutdown| {
-        let handle = engine.shutdown_handle();
+        let stop = stop.clone();
         let name = name.to_owned();
         tokio::spawn(async move {
             shutdown.await;
             info!(%name, "Operator shutting down; stopping the running backup engine");
-            let _ = handle.send(());
+            stop.cancel();
         })
     });
-    let result = engine.run().await;
+    let result = run_with_graceful_stop(engine.run(), stop, engine.shutdown_handle(), name).await;
     if let Some(task) = stop_forwarder {
         task.abort();
     }
@@ -814,9 +997,10 @@ async fn execute_backup_internal(
         None
     };
 
-    let stop_snapshots = tokio_util::sync::CancellationToken::new();
+    let stop_snapshots = CancellationToken::new();
+    let stop_backup = CancellationToken::new();
     let run_backup = async {
-        let result = run_backup_engine(core_config, core_prometheus, &name).await;
+        let result = run_backup_engine(core_config, core_prometheus, &name, &stop_backup).await;
         stop_snapshots.cancel();
         result
     };
@@ -824,52 +1008,58 @@ async fn execute_backup_internal(
         if let Some((config, storage)) = &registry_snapshot {
             if resolved_config.backup_options.continuous {
                 let Some(registry) = registry::enabled(config) else {
-                    return;
+                    return Ok(());
                 };
                 let options = registry.backup_options();
-                let mut ticker = tokio::time::interval(options.snapshot_interval_or_default());
-                ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-                loop {
-                    tokio::select! {
-                        biased;
-                        _ = stop_snapshots.cancelled() => break,
-                        _ = ticker.tick() => {
-                            let _ = snapshot_registry(config, storage).await;
-                        }
-                    }
-                }
+                return run_periodic_snapshots(
+                    options.snapshot_interval_or_default(),
+                    &stop_snapshots,
+                    &stop_backup,
+                    || snapshot_registry(config, storage),
+                )
+                .await;
             }
         }
+        Ok(())
     };
     let apicurio_periodic = async {
         if let Some((config, storage)) = &registry_snapshot {
             if resolved_config.backup_options.continuous {
                 let Some(apicurio) = enabled_apicurio(config) else {
-                    return;
+                    return Ok(());
                 };
-                let mut ticker =
-                    tokio::time::interval(apicurio.backup_options().snapshot_interval_or_default());
-                ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-                loop {
-                    tokio::select! {
-                        biased;
-                        _ = stop_snapshots.cancelled() => break,
-                        _ = ticker.tick() => {
-                            let _ = snapshot_apicurio(config, storage).await;
-                        }
-                    }
-                }
+                return run_periodic_snapshots(
+                    apicurio.backup_options().snapshot_interval_or_default(),
+                    &stop_snapshots,
+                    &stop_backup,
+                    || snapshot_apicurio(config, storage),
+                )
+                .await;
             }
         }
+        Ok(())
     };
-    let (run_result, (), ()) = tokio::join!(run_backup, periodic, apicurio_periodic);
+    let (run_result, periodic_result, apicurio_periodic_result) =
+        tokio::join!(run_backup, periodic, apicurio_periodic);
 
     // Restore original working directory after backup completes
     if let Some(ref orig) = original_dir {
         let _ = std::env::set_current_dir(orig);
     }
 
-    let (registry_result, apicurio_result) = if let Some((config, storage)) = &registry_snapshot {
+    for error in [
+        periodic_result.as_ref().err(),
+        apicurio_periodic_result.as_ref().err(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        warn!(%name, %error, "Fatal periodic registry snapshot failure");
+    }
+    let final_snapshot = registry_snapshot
+        .as_ref()
+        .filter(|_| periodic_result.is_ok() && apicurio_periodic_result.is_ok());
+    let (registry_result, apicurio_result) = if let Some((config, storage)) = final_snapshot {
         tokio::join!(
             async {
                 if registry::enabled(config).is_some() {
@@ -889,6 +1079,8 @@ async fn execute_backup_internal(
     };
     // Keep the Kafka error primary even when the final registry pass also failed.
     let metrics_report = run_result?;
+    periodic_result?;
+    apicurio_periodic_result?;
     registry_result?;
     apicurio_result?;
 
