@@ -540,9 +540,6 @@ combine broker OAuth with `saslSecret` or a plaintext protocol. The extensions
 are optional. Broker TLS uses public trust roots unless a custom CA is supplied
 through `caSecret` or `tlsSecret`.
 
-If an older CRD rejects a non-OAuth resource with `spec.kafkaCluster.oauth:
-Required value`, sync the updated CRDs before retrying the resource apply.
-
 Each named entry in `spec.oauth.providers` requires an explicit `type`.
 Existing client-credentials configurations without it must add
 `type: oidc_client_credentials`.
@@ -568,9 +565,6 @@ Only referenced providers are resolved. Credential paths are not restricted by
 resource namespace. Grant resource write access only to principals trusted with
 files readable by the operator, and restrict operator egress to approved brokers
 and identity providers.
-
-Apply the updated CRDs before upgrading the operator or submitting resources
-that use these fields.
 
 ### Confluent Schema Registry
 
@@ -614,19 +608,17 @@ The operator validates the selected Kafka archive and required tracking headers
 before changing the registry, then restores schemas before Kafka records. It
 stops if either preflight or the registry restore fails. Either `spec.dryRun`
 or an enabled registry's `restoreOptions.dryRun` makes the whole restore
-validation-only; it does not preview or write to either service.
-Omitting `schemaRegistry` or setting
-`enabled: false` leaves the registry out of the operation. Registry options use
-camelCase keys in `backupOptions` and `restoreOptions`; connection, TLS and
-OAuth binding fields retain their documented snake_case keys. Snapshot intervals
-use duration objects such as `{secs: 900, nanos: 0}` (15 minutes), not `15m`.
-Continuous backups take periodic snapshots and a final snapshot; one-shot
-backups take a single snapshot. With
-`failOnPartial: false` (default), registry snapshot failures are logged and
-do not fail an otherwise successful Kafka backup. With `failOnPartial: true`,
-a failed periodic snapshot promptly requests graceful Kafka backup shutdown,
-and the backup is marked Failed after cleanup; it does not wait for the
-continuous backup to finish naturally or attempt a final registry refresh.
+validation-only; it does not preview or write to either service. Omitting
+`schemaRegistry` or setting `enabled: false` leaves the registry out of the
+operation.
+
+Continuous backups take periodic snapshots and a final snapshot; one-shot backups
+take a single snapshot. With `failOnPartial: false` (default), registry snapshot
+failures are logged and do not fail an otherwise successful Kafka backup. With
+`failOnPartial: true`, a failed periodic snapshot promptly requests graceful
+Kafka backup shutdown, and the backup is marked Failed after cleanup; it does not
+wait for the continuous backup to finish naturally or attempt a final registry
+refresh.
 
 For OAuth, select a named provider in `spec.schemaRegistry.auth` and define it
 under `spec.oauth.providers` on either resource. This example uses a Secret
@@ -641,10 +633,10 @@ schemaRegistry:
 oauth:
   providers:
     registry-oidc:
-      tokenEndpointUrl: https://identity.example.com/oauth2/token
-      clientIdFilePath: /path/to/oidc-client-id
-      clientSecretFilePath: /path/to/oidc-client-secret
-      scope: schema-registry
+      type: azure_workload_identity
+      scope: api://<api app id>/.default
+      clientId: <Azure application client ID>
+      tokenFile: /path/to/azure-token
   cache:
     refresh_before_expiry: 1m
 ```
@@ -662,8 +654,8 @@ This example selects a provider only for the registry. Broker authentication
 requires its own `spec.kafkaCluster.oauth` binding.
 
 Grant write access to these resources only to principals trusted with files
-readable by the operator and able to configure their destinations. Restrict operator egress
-to approved registries and identity providers.
+readable by the operator and able to configure their destinations. Restrict
+operator egress to approved registries and identity providers.
 
 For Basic authentication, mount both credentials and configure their paths in
 `spec.schemaRegistry.auth` on either `KafkaBackup` or `KafkaRestore`:
@@ -676,11 +668,6 @@ schemaRegistry:
     usernameFilePath: /path/to/registry-username
     passwordFilePath: /path/to/registry-password
 ```
-
-Replace existing inline `username` and `password` fields with these paths and
-apply the updated CRDs before using the new fields. For `type: mtls`, keep
-using `client_cert` and `client_key` (and optionally `ca_cert`); each must point
-to a mounted PEM file, not contain inline PEM.
 
 ### Apicurio Registry
 
