@@ -501,7 +501,6 @@ spec:
                   cache:
                     description: Token cache timing settings. Uses humantime durations (`30s`, `5m`, etc.).
                     type: object
-                    x-kubernetes-preserve-unknown-fields: true
                   providers:
                     additionalProperties:
                       properties:
@@ -1881,7 +1880,6 @@ spec:
                   cache:
                     description: Token cache timing settings. Uses humantime durations (`30s`, `5m`, etc.).
                     type: object
-                    x-kubernetes-preserve-unknown-fields: true
                   providers:
                     additionalProperties:
                       properties:
@@ -2920,7 +2918,6 @@ spec:
                   cache:
                     description: Token cache timing settings. Uses humantime durations (`30s`, `5m`, etc.).
                     type: object
-                    x-kubernetes-preserve-unknown-fields: true
                   providers:
                     additionalProperties:
                       properties:
@@ -3413,7 +3410,6 @@ spec:
                   cache:
                     description: Token cache timing settings. Uses humantime durations (`30s`, `5m`, etc.).
                     type: object
-                    x-kubernetes-preserve-unknown-fields: true
                   providers:
                     additionalProperties:
                       properties:
@@ -4504,7 +4500,6 @@ spec:
                   cache:
                     description: Token cache timing settings. Uses humantime durations (`30s`, `5m`, etc.).
                     type: object
-                    x-kubernetes-preserve-unknown-fields: true
                   providers:
                     additionalProperties:
                       properties:

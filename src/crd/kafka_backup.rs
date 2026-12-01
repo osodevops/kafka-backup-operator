@@ -1,15 +1,15 @@
 //! KafkaBackup Custom Resource Definition
 
-use std::time::Duration;
-
 use chrono::{DateTime, Utc};
 use kube::CustomResource;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::adapters::{registry_auth_schema, OauthClusterBinding, OauthSpec, RegistryAuthSpec};
+use crate::adapters::{
+    ApicurioBackupSpec, OauthClusterBinding, OauthSpec, SchemaRegistryBackupConfig,
+};
 
-use crate::crd::kafka_restore::{SchemaRegistryConnectionConfig, SchemaRegistryTls};
+use super::default_true;
 
 /// KafkaBackup resource specification
 #[derive(CustomResource, Clone, Debug, Deserialize, Serialize, JsonSchema)]
@@ -39,7 +39,7 @@ pub struct KafkaBackupSpec {
 
     /// Apicurio Registry snapshot configuration, independent of Confluent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub apicurio_registry: Option<crate::adapters::ApicurioBackupSpec>,
+    pub apicurio_registry: Option<ApicurioBackupSpec>,
 
     /// Named OAuth providers for use in auth configurations
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -344,103 +344,6 @@ fn default_username_key() -> String {
 
 fn default_password_key() -> String {
     "password".to_string()
-}
-
-/// Schema Registry backup configuration
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct SchemaRegistryBackupConfig {
-    /// Set to `false` to keep the section but skip the registry.
-    #[serde(default = "default_true")]
-    pub enabled: bool,
-
-    /// Schema Registry URL, for example `https://schema-registry:8081`.
-    pub url: String,
-
-    /// How to authenticate. Default: no authentication.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(schema_with = "registry_auth_schema")]
-    pub auth: Option<RegistryAuthSpec>,
-
-    /// Server certificate verification.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tls: Option<SchemaRegistryTls>,
-
-    /// Timeouts, retries and the rate limit.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub connection: Option<SchemaRegistryConnectionConfig>,
-
-    /// What a backup captures.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub backup_options: Option<SchemaRegistryBackupOptions>,
-}
-
-// Note: This is a direct copy of the 'kafka_backup_core::schema_registry::SchemaBackupOptions'
-// structure. Without it, these fields are not included in the generated CRD
-// schema due to Rust's orphan rule requiring that either the trait or type for
-// which the trait is being implemented must be defined in the same crate as
-// the impl. More info on the orphan rule:
-// https://doc.rust-lang.org/reference/items/implementations.html#orphan-rules
-/// Schema Registry backup options.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct SchemaRegistryBackupOptions {
-    /// Subjects to capture (glob patterns). Default `["*"]`.
-    #[serde(default = "default_subject_patterns")]
-    pub subjects: Vec<String>,
-
-    /// Subjects to leave out (glob patterns).
-    #[serde(default)]
-    pub exclude: Vec<String>,
-
-    /// Capture soft-deleted subjects and versions (default true). They hold
-    /// schema IDs that records in the backup may still carry; the restore
-    /// registers them with their original IDs and soft-deletes them again.
-    #[serde(default = "default_true")]
-    pub include_soft_deleted: bool,
-
-    /// `all` (default) or `latest`.
-    #[serde(default)]
-    pub include_versions: SchemaVersionSelection,
-
-    /// Also capture the versions that captured schemas reference when their
-    /// subject is outside the filter (or, with `latest`, an older version),
-    /// so every reference resolves on restore (default true).
-    #[serde(default = "default_true")]
-    pub include_references: bool,
-
-    /// A snapshot that could not be completed is always marked incomplete
-    /// and cannot be restored. With `failOnPartial: true` the backup
-    /// also fails; a failed periodic snapshot stops a continuous Kafka backup
-    /// gracefully. With `false` (default) the Kafka data backup's
-    /// result decides the resource outcome and the failure is logged as a warning.
-    #[serde(default)]
-    pub fail_on_partial: bool,
-
-    /// How often a continuous backup (`spec.continuous: true`) takes a new
-    /// snapshot. Positive human-readable duration such as `15m` or `500ms`;
-    /// default 15 minutes.
-    /// One-shot backups snapshot once.
-    #[serde(
-        default,
-        with = "crate::adapters::duration",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "Option<String>")]
-    pub snapshot_interval: Option<Duration>,
-}
-
-fn default_subject_patterns() -> Vec<String> {
-    vec!["*".to_string()]
-}
-
-/// Schema versions included in a registry backup.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum SchemaVersionSelection {
-    #[default]
-    All,
-    Latest,
 }
 
 /// Storage specification
@@ -775,10 +678,6 @@ pub struct CheckpointSpec {
     /// Separate checkpoint storage (defaults to backup storage)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub storage: Option<CheckpointStorageSpec>,
-}
-
-fn default_true() -> bool {
-    true
 }
 
 fn default_checkpoint_interval() -> u64 {

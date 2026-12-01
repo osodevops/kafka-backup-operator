@@ -1,12 +1,5 @@
 //! OAuth adapter config specifications for the Kafka backup operator.
 
-use std::{
-    collections::BTreeMap,
-    path::{Path, PathBuf},
-};
-
-use crate::adapters::convert_struct_to_crd_json_schema;
-use crate::{Error, Result};
 use kafka_backup_core::oauth::{
     config::normalise_pool_list, framing::validate_extension, http::ClientAuth,
     AzureManagedIdentityConfig as CoreAzureManagedIdentityConfig,
@@ -17,6 +10,13 @@ use kafka_backup_core::oauth::{
 };
 use schemars::{JsonSchema, Schema};
 use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
+
+use crate::adapters::convert_struct_to_crd_json_schema;
+use crate::{Error, Result};
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

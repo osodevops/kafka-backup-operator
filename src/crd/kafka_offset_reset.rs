@@ -5,7 +5,7 @@ use kube::CustomResource;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{Condition, KafkaClusterSpec};
+use super::{default_true, Condition, KafkaClusterSpec};
 use crate::adapters::OauthSpec;
 
 /// KafkaOffsetReset resource specification
@@ -76,10 +76,6 @@ pub struct KafkaOffsetResetSpec {
 
 fn default_parallelism() -> usize {
     50
-}
-
-fn default_true() -> bool {
-    true
 }
 
 /// Offset reset strategy

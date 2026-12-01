@@ -2,25 +2,28 @@
 //!
 //! Converts KafkaRestore CRD spec to kafka-backup-core configuration.
 
-use std::collections::HashMap;
-
 use kafka_backup_core::schema_registry::{
     SchemaRegistryConfig, SchemaRestoreOptions, SchemaRestoreStrategy as CoreSchemaRestoreStrategy,
 };
 use kube::Client;
+use std::collections::HashMap;
 
-use crate::crd::{
-    BackupRef, HeaderPreflightPolicy, KafkaRestore, KafkaRestoreSpec, OffsetResetSpec, PitrSpec,
-    RollbackSpec, SchemaRestoreStrategy, TopicRepartitioningSpec,
+use crate::{
+    crd::{
+        BackupRef, HeaderPreflightPolicy, KafkaRestore, KafkaRestoreSpec, OffsetResetSpec,
+        PitrSpec, RollbackSpec, TopicRepartitioningSpec,
+    },
+    error::Result,
 };
-use crate::error::Result;
 
-use super::backup_config::{
-    build_kafka_config, ResolvedCircuitBreakerConfig, ResolvedKafkaConfig,
-    ResolvedRateLimitingConfig,
+use super::{
+    backup_config::{
+        build_kafka_config, ResolvedCircuitBreakerConfig, ResolvedKafkaConfig,
+        ResolvedRateLimitingConfig,
+    },
+    schema_registry::{resolve_registry, ResolvedRegistryConfig, SchemaRestoreStrategy},
+    storage_config::{build_storage_config, ResolvedStorage},
 };
-use super::schema_registry::{resolve_registry, ResolvedRegistryConfig};
-use super::storage_config::{build_storage_config, ResolvedStorage};
 
 /// Fully resolved restore configuration
 #[derive(Debug, Clone)]

@@ -574,7 +574,6 @@ fn all_resource_schemas_expose_typed_oauth_without_requiring_it() {
             );
         }
         let oauth = &spec["properties"]["oauth"]["properties"];
-        assert_eq!(oauth["cache"]["x-kubernetes-preserve-unknown-fields"], true);
         let provider = &oauth["providers"]["additionalProperties"];
         assert_eq!(provider["required"], json!(["type"]), "{kind}");
         assert_eq!(

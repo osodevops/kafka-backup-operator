@@ -8,10 +8,10 @@ use kafka_backup_core::{
 };
 use kube::Client;
 
+use crate::adapters::SchemaVersionSelection;
 use crate::crd::{
     CheckpointSpec, CircuitBreakerSpec, KafkaBackup, KafkaBackupSpec, KafkaClusterSpec,
     KafkaConnectionSpec, MetricsSpec, OnMissingTopicPolicy, RateLimitingSpec,
-    SchemaVersionSelection,
 };
 use crate::error::{Error, Result};
 

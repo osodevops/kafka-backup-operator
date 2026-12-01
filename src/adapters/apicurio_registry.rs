@@ -1,4 +1,6 @@
-use std::{collections::BTreeMap, path::Path, time::Duration};
+//! Apicurio Registry adapter for the Kafka Backup Operator.
+//!
+//! Handles resolution of Apicurio Registry specific configuration.
 
 use kafka_backup_core::{
     apicurio_registry::config::{
@@ -11,17 +13,15 @@ use kafka_backup_core::{
 };
 use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Serialize};
+use std::{collections::BTreeMap, path::Path, time::Duration};
 
 use crate::{
-    crd::{SchemaRegistryTls, SchemaVersionSelection},
+    adapters::{SchemaRegistryTls, SchemaVersionSelection},
+    crd::default_true,
     Error, Result,
 };
 
 use super::oauth::{read_credential_file, validate_credential_file};
-
-fn enabled() -> bool {
-    true
-}
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
@@ -35,7 +35,7 @@ pub enum ApicurioVersion {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ApicurioRegistrySpec {
     pub url: String,
-    #[serde(default = "enabled")]
+    #[serde(default = "default_true")]
     pub enabled: bool,
     #[serde(default)]
     pub api_version: ApicurioVersion,
@@ -144,11 +144,11 @@ pub struct ApicurioBackupOptionsSpec {
     pub artifacts: Vec<String>,
     #[serde(default)]
     pub exclude_artifacts: Vec<String>,
-    #[serde(default = "enabled")]
+    #[serde(default = "default_true")]
     pub include_export: bool,
     #[serde(default)]
     pub include_versions: SchemaVersionSelection,
-    #[serde(default = "enabled")]
+    #[serde(default = "default_true")]
     pub include_references: bool,
     #[serde(default)]
     pub fail_on_partial: bool,

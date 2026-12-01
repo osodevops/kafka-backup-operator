@@ -4,10 +4,15 @@ use chrono::{DateTime, Utc};
 use kube::CustomResource;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
-use crate::adapters::{registry_auth_schema, OauthSpec, RegistryAuthSpec};
+use crate::adapters::{
+    ApicurioRegistrySpec, OauthSpec, RegistryRestoreSpec, SchemaRegistryRestoreConfig,
+};
 
-use super::{CircuitBreakerSpec, Condition, KafkaClusterSpec, RateLimitingSpec, StorageSpec};
+use super::{
+    default_true, CircuitBreakerSpec, Condition, KafkaClusterSpec, RateLimitingSpec, StorageSpec,
+};
 
 /// KafkaRestore resource specification
 #[derive(CustomResource, Clone, Debug, Deserialize, Serialize, JsonSchema)]
@@ -39,11 +44,11 @@ pub struct KafkaRestoreSpec {
 
     /// Apicurio Registry destination configuration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub apicurio_registry: Option<crate::adapters::ApicurioRegistrySpec>,
+    pub apicurio_registry: Option<ApicurioRegistrySpec>,
 
     /// Provider-neutral registry restore and migration options.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub registry_restore: Option<crate::adapters::RegistryRestoreSpec>,
+    pub registry_restore: Option<RegistryRestoreSpec>,
 
     /// Named OAuth providers for use in auth configurations
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -59,16 +64,16 @@ pub struct KafkaRestoreSpec {
 
     /// Topic remapping (source -> target)
     #[serde(default)]
-    pub topic_mapping: std::collections::HashMap<String, String>,
+    pub topic_mapping: HashMap<String, String>,
 
     /// Partition remapping (source -> target)
     #[serde(default)]
     #[schemars(schema_with = "partition_mapping_schema")]
-    pub partition_mapping: std::collections::HashMap<i32, i32>,
+    pub partition_mapping: HashMap<i32, i32>,
 
     /// Per-topic repartitioning, keyed by target topic name
     #[serde(default)]
-    pub repartitioning: std::collections::HashMap<String, TopicRepartitioningSpec>,
+    pub repartitioning: HashMap<String, TopicRepartitioningSpec>,
 
     /// Consumer offset reset configuration
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -164,7 +169,7 @@ pub enum HeaderPreflightPolicy {
 fn partition_mapping_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
     // Integer-keyed maps emit patternProperties, which Kubernetes CRDs forbid.
     // Serde still parses the keys as i32.
-    std::collections::HashMap::<String, i32>::json_schema(generator)
+    HashMap::<String, i32>::json_schema(generator)
 }
 
 fn default_produce_batch_size() -> usize {
@@ -277,10 +282,6 @@ pub struct RollbackSpec {
     pub snapshot_storage: Option<SnapshotStorageSpec>,
 }
 
-fn default_true() -> bool {
-    true
-}
-
 fn default_retention_hours() -> u32 {
     24
 }
@@ -295,173 +296,6 @@ pub struct SnapshotStorageSpec {
     /// Sub-path within PVC
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sub_path: Option<String>,
-}
-
-/// Schema Registry restore configuration
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct SchemaRegistryRestoreConfig {
-    /// Set to `false` to keep the section but skip the registry.
-    #[serde(default = "default_true")]
-    pub enabled: bool,
-
-    /// Schema Registry URL, for example `https://schema-registry:8081`.
-    pub url: String,
-
-    /// How to authenticate. Default: no authentication.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(schema_with = "registry_auth_schema")]
-    pub auth: Option<RegistryAuthSpec>,
-
-    /// Server certificate verification.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tls: Option<SchemaRegistryTls>,
-
-    /// Timeouts, retries and the rate limit.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub connection: Option<SchemaRegistryConnectionConfig>,
-
-    /// How schemas are restored into the target registry.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub restore_options: Option<SchemaRegistryRestoreOptions>,
-}
-
-/// TLS settings for a registry connection.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct SchemaRegistryTls {
-    /// Path to a PEM CA certificate that signs the registry's certificate.
-    #[serde(default)]
-    pub ca_cert: Option<String>,
-}
-
-/// Confluent Schema Registry request settings (wire names use snake_case).
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct SchemaRegistryConnectionConfig {
-    /// Request timeout in milliseconds (default 30000).
-    #[serde(default = "default_timeout_ms")]
-    pub timeout_ms: u64,
-
-    /// Retries of a read after a 429, a 5xx or a connection error
-    /// (default 3). Writes are never retried blindly.
-    #[serde(default = "default_max_retries")]
-    pub max_retries: u32,
-
-    /// First retry backoff in milliseconds; doubles per attempt (default 1000).
-    #[serde(default = "default_retry_backoff_ms")]
-    pub retry_backoff_ms: u64,
-
-    /// Maximum requests per second (default 25).
-    #[serde(default = "default_rate_limit_rps")]
-    pub rate_limit_rps: u32,
-}
-
-fn default_timeout_ms() -> u64 {
-    30_000
-}
-
-fn default_max_retries() -> u32 {
-    3
-}
-
-fn default_retry_backoff_ms() -> u64 {
-    1_000
-}
-
-fn default_rate_limit_rps() -> u32 {
-    25
-}
-
-impl Default for SchemaRegistryConnectionConfig {
-    fn default() -> Self {
-        Self {
-            timeout_ms: default_timeout_ms(),
-            max_retries: default_max_retries(),
-            retry_backoff_ms: default_retry_backoff_ms(),
-            rate_limit_rps: default_rate_limit_rps(),
-        }
-    }
-}
-
-// Note: This is a direct copy of the 'kafka_backup_core::schema_registry::SchemaRestoreOptions'
-// structure. Without it, these fields are not included in the generated CRD
-// schema due to Rust's orphan rule requiring that either the trait or type for
-// which the trait is being implemented must be defined in the same crate as
-// the impl. More info on the orphan rule:
-// https://doc.rust-lang.org/reference/items/implementations.html#orphan-rules
-/// Options for restoring schemas into `spec.schemaRegistry.url` before Kafka records.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct SchemaRegistryRestoreOptions {
-    /// `preserve_ids` (default) or `into_existing`.
-    #[serde(default)]
-    pub strategy: SchemaRestoreStrategy,
-
-    /// `into_existing` only. When an original ID or version is held by a
-    /// different schema, register the schema normally (new ID) and rewrite
-    /// the schema IDs in the restored Confluent wire-format records
-    /// in the selected topics. Off (strict): any such
-    /// conflict fails the restore before the target is changed.
-    #[serde(default)]
-    pub rewrite_ids: bool,
-
-    /// Register versions that were soft-deleted in the source with their
-    /// original IDs and version numbers, then soft-delete them again
-    /// (default true). Off: soft-deleted versions are not restored.
-    #[serde(default = "default_true")]
-    pub restore_soft_deleted: bool,
-
-    /// Apply the backup's global (and context) compatibility and mode.
-    /// Default: true for `preserve_ids`, false for `into_existing` (a shared
-    /// registry keeps its own global settings).
-    #[serde(default)]
-    pub restore_global_config: Option<bool>,
-
-    /// After the restore, check that every restored (subject, version)
-    /// resolves to the expected ID, an identical schema, the same references
-    /// and the same deleted state, and that subject compatibility and mode
-    /// match the backup (default true).
-    #[serde(default = "default_true")]
-    pub verify: bool,
-
-    /// The target's schema version limit, if it has one. Confluent Cloud
-    /// Stream Governance packages count soft-deleted versions. The restore
-    /// fails before any change when it would exceed the limit. The Schema
-    /// Registry API does not expose the limit, so it cannot be detected.
-    #[serde(default)]
-    pub max_schema_versions: Option<u64>,
-
-    /// Subject renames (source -> target). Applied to references too.
-    #[serde(default)]
-    pub subject_mapping: std::collections::HashMap<String, String>,
-
-    /// Validate the whole restore without writing schemas or Kafka records.
-    /// This does not plan against the live registry. `spec.dryRun` also enables it.
-    #[serde(default)]
-    pub dry_run: bool,
-}
-
-/// How the Schema Registry restore treats the target registry.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum SchemaRestoreStrategy {
-    /// The target must be empty (no subjects, soft-deleted included). The
-    /// registry and each context are put in IMPORT mode; every version is
-    /// registered with its original ID and version number; compatibility and
-    /// modes are restored. A target that already holds exactly this backup
-    /// (a re-run) is left unchanged. Resume a partly failed run with
-    /// `into_existing`.
-    #[default]
-    PreserveIds,
-
-    /// The target already has schemas (for example a shared Confluent Cloud
-    /// environment). Per version: the same ID with an identical schema is
-    /// skipped; a free ID and version is registered under subject-level
-    /// IMPORT mode; an ID or version held by a different schema is a
-    /// conflict (strict: the restore fails before any change; `rewriteIds`:
-    /// registered with a new ID). Never overwrites a version.
-    IntoExisting,
 }
 
 /// KafkaRestore status

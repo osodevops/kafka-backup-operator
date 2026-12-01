@@ -5,7 +5,7 @@ use kube::CustomResource;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{Condition, KafkaClusterSpec};
+use super::{default_true, Condition, KafkaClusterSpec};
 use crate::adapters::OauthSpec;
 
 /// KafkaOffsetRollback resource specification
@@ -46,10 +46,6 @@ pub struct KafkaOffsetRollbackSpec {
     /// Verify after rollback
     #[serde(default = "default_true")]
     pub verify_after_rollback: bool,
-}
-
-fn default_true() -> bool {
-    true
 }
 
 /// Snapshot reference for rollback

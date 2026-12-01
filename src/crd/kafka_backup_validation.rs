@@ -5,7 +5,7 @@ use kube::CustomResource;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{Condition, KafkaClusterSpec, StorageSpec};
+use super::{default_true, Condition, KafkaClusterSpec, StorageSpec};
 use crate::adapters::OauthSpec;
 
 /// KafkaBackupValidation resource specification
@@ -279,10 +279,6 @@ pub struct SecretKeyRef {
 
     /// Key within the secret
     pub key: String,
-}
-
-fn default_true() -> bool {
-    true
 }
 
 /// KafkaBackupValidation status
