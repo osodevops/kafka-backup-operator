@@ -558,9 +558,9 @@ Only fields belonging to the selected provider type are accepted.
 
 For `oidc_client_credentials`, use either `tokenEndpointUrl` or `issuer`.
 Mount both OIDC credential files read-only and specify their full paths inside
-the operator pod. The directory in the example is not required.
-A backup or restore can select different providers
-for Kafka and Schema Registry, or use the same name to share a token cache.
+the operator pod. The example directory is optional.
+A backup or restore can select different providers for Kafka and Schema Registry,
+or use the same provider name to share a token cache.
 Only referenced providers are resolved. Credential paths are not restricted by
 resource namespace. Grant resource write access only to principals trusted with
 files readable by the operator, and restrict operator egress to approved brokers
@@ -595,8 +595,9 @@ schemaRegistry:
     failOnPartial: true
 ```
 
-In the `KafkaRestore` resource, the `schemaRegistry` block points to the target registry.
-This can differ from the schema registry configured by the backup resource.
+In the `KafkaRestore` resource, the `schemaRegistry` block points to the target
+registry. This can differ from the schema registry configured by the backup
+resource.
 
 ```yaml
 schemaRegistry:
@@ -706,12 +707,13 @@ spec:
       snapshotInterval: 15m
 ```
 
-For Basic auth use `usernameFilePath` and `passwordFilePath`. For mTLS use
-`client_cert` and `client_key` with optional `ca_cert`, all PEM file paths.
+For Basic authentication, use `usernameFilePath` and `passwordFilePath`. For
+mTLS, use `client_cert` and `client_key` with optional `ca_cert`; all are PEM
+file paths.
 OIDC accepts optional `scope`; omit `auth` or use `type: none` for no
 authentication. Mount credential files read-only at absolute paths in the
-operator pod. As with Confluent, grant resource write access only to principals
-trusted with files readable by the operator.
+operator pod. As with the Confluent registry, grant resource write access only
+to principals trusted with files readable by the operator.
 
 Apicurio's `backupOptions.snapshotInterval` uses the same positive duration
 strings and `15m` default as Confluent. Its `auth.type: oidc` settings are local
@@ -759,8 +761,6 @@ does not plan against live registries or replay Kafka records.
 Provider-neutral restore journals are stored under the operator pod's
 `/tmp/kafka-backup-operator/registry-restore`; they do not survive pod replacement
 with the default ephemeral volume.
-
-Apply the updated CRDs before submitting manifests with these fields.
 
 ## Backup Retention
 
