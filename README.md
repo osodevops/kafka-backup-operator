@@ -580,6 +580,15 @@ with Helm, which does not upgrade existing CRDs automatically). Add a
 `schemaRegistry` block under a `KafkaBackup` resource's `spec` to capture
 schemas alongside the Kafka data:
 
+> [!NOTE]
+> For Confluent Cloud Schema Registry, the service account used by the operator
+> for authentication must have at least
+> [`DeveloperRead`](https://docs.confluent.io/cloud/current/security/access-control/rbac/predefined-rbac-roles.html#developerread)
+> permissions over the `__GLOBAL` subject. This grants permissions to read the
+> Schema Registries global compatibility settings. See the note under the
+> [Confluent Cloud schema registry - Access control (RBAC)](https://docs.confluent.io/cloud/current/sr/schemas-manage.html#access-control-rbac-for-sr-ccloud)
+> section table for more details.
+
 ```yaml
 schemaRegistry:
   url: https://source-registry.example.com
