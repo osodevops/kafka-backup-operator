@@ -4,8 +4,15 @@ use chrono::{DateTime, Utc};
 use kube::CustomResource;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
-use super::{CircuitBreakerSpec, Condition, KafkaClusterSpec, RateLimitingSpec, StorageSpec};
+use crate::adapters::{
+    ApicurioRegistrySpec, OauthSpec, RegistryRestoreSpec, SchemaRegistryRestoreConfig,
+};
+
+use super::{
+    default_true, CircuitBreakerSpec, Condition, KafkaClusterSpec, RateLimitingSpec, StorageSpec,
+};
 
 /// KafkaRestore resource specification
 #[derive(CustomResource, Clone, Debug, Deserialize, Serialize, JsonSchema)]
@@ -31,6 +38,22 @@ pub struct KafkaRestoreSpec {
     /// Target Kafka cluster (can differ from backup source)
     pub kafka_cluster: KafkaClusterSpec,
 
+    /// Schema registry connection configuration
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema_registry: Option<SchemaRegistryRestoreConfig>,
+
+    /// Apicurio Registry destination configuration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apicurio_registry: Option<ApicurioRegistrySpec>,
+
+    /// Provider-neutral registry restore and migration options.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registry_restore: Option<RegistryRestoreSpec>,
+
+    /// Named OAuth providers for use in auth configurations
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oauth: Option<OauthSpec>,
+
     /// Topics to restore (empty = all topics from backup)
     #[serde(default)]
     pub topics: Vec<String>,
@@ -41,16 +64,16 @@ pub struct KafkaRestoreSpec {
 
     /// Topic remapping (source -> target)
     #[serde(default)]
-    pub topic_mapping: std::collections::HashMap<String, String>,
+    pub topic_mapping: HashMap<String, String>,
 
     /// Partition remapping (source -> target)
     #[serde(default)]
     #[schemars(schema_with = "partition_mapping_schema")]
-    pub partition_mapping: std::collections::HashMap<i32, i32>,
+    pub partition_mapping: HashMap<i32, i32>,
 
     /// Per-topic repartitioning, keyed by target topic name
     #[serde(default)]
-    pub repartitioning: std::collections::HashMap<String, TopicRepartitioningSpec>,
+    pub repartitioning: HashMap<String, TopicRepartitioningSpec>,
 
     /// Consumer offset reset configuration
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -146,7 +169,7 @@ pub enum HeaderPreflightPolicy {
 fn partition_mapping_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
     // Integer-keyed maps emit patternProperties, which Kubernetes CRDs forbid.
     // Serde still parses the keys as i32.
-    std::collections::HashMap::<String, i32>::json_schema(generator)
+    HashMap::<String, i32>::json_schema(generator)
 }
 
 fn default_produce_batch_size() -> usize {
@@ -257,10 +280,6 @@ pub struct RollbackSpec {
     /// Snapshot storage (defaults to operator storage)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub snapshot_storage: Option<SnapshotStorageSpec>,
-}
-
-fn default_true() -> bool {
-    true
 }
 
 fn default_retention_hours() -> u32 {

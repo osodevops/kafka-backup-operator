@@ -6,6 +6,10 @@ use kafka_backup_operator::reconcilers::restore;
 
 fn restore_spec() -> KafkaRestoreSpec {
     KafkaRestoreSpec {
+        schema_registry: None,
+        apicurio_registry: None,
+        registry_restore: None,
+        oauth: None,
         backup_ref: BackupRef {
             name: "backup-issue48".to_string(),
             namespace: None,
@@ -18,6 +22,7 @@ fn restore_spec() -> KafkaRestoreSpec {
             tls_secret: None,
             ca_secret: None,
             sasl_secret: None,
+            oauth: None,
             connection: None,
         },
         topics: vec!["orders".to_string()],

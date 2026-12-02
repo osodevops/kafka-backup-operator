@@ -5,6 +5,12 @@ use kube::CustomResource;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::adapters::{
+    ApicurioBackupSpec, OauthClusterBinding, OauthSpec, SchemaRegistryBackupConfig,
+};
+
+use super::default_true;
+
 /// KafkaBackup resource specification
 #[derive(CustomResource, Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[kube(
@@ -26,6 +32,18 @@ use serde::{Deserialize, Serialize};
 pub struct KafkaBackupSpec {
     /// Kafka cluster connection configuration
     pub kafka_cluster: KafkaClusterSpec,
+
+    /// Schema registry connection configuration
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema_registry: Option<SchemaRegistryBackupConfig>,
+
+    /// Apicurio Registry snapshot configuration, independent of Confluent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apicurio_registry: Option<ApicurioBackupSpec>,
+
+    /// Named OAuth providers for use in auth configurations
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oauth: Option<OauthSpec>,
 
     /// Topics to backup
     pub topics: Vec<String>,
@@ -159,11 +177,13 @@ fn default_poll_interval_ms() -> u64 {
 /// Kafka cluster connection specification
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(transform = broker_oauth_validation)]
 pub struct KafkaClusterSpec {
     /// Bootstrap servers
     pub bootstrap_servers: Vec<String>,
 
-    /// Security protocol (PLAINTEXT, SSL, SASL_PLAINTEXT, SASL_SSL)
+    /// Security protocol (PLAINTEXT, SSL, SASL_PLAINTEXT, SASL_SSL).
+    /// OAUTHBEARER is a TLS-only alias for SASL_SSL with an OAuth binding.
     #[serde(default = "default_security_protocol")]
     pub security_protocol: String,
 
@@ -180,9 +200,27 @@ pub struct KafkaClusterSpec {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sasl_secret: Option<SaslSecretRef>,
 
+    /// Which OAuth token provider this cluster authenticates with, and the SASL extensions sent
+    /// with its tokens (Confluent Cloud's `logicalCluster` / `identityPoolId`). Required when
+    /// `securityProtocol: OAUTHBEARER`, and supported with `SASL_SSL`.
+    /// `provider` names a key of `spec.oauth.providers`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(schema_with = "crate::adapters::broker_oauth_schema")]
+    pub oauth: Option<OauthClusterBinding>,
+
     /// Kafka TCP connection tuning
     #[serde(skip_serializing_if = "Option::is_none")]
     pub connection: Option<KafkaConnectionSpec>,
+}
+
+fn broker_oauth_validation(schema: &mut schemars::Schema) {
+    schema.ensure_object().insert(
+        "x-kubernetes-validations".to_string(),
+        serde_json::json!([{
+            "rule": "!has(self.securityProtocol) || self.securityProtocol.lowerAscii() != 'oauthbearer' || has(self.oauth)",
+            "message": "securityProtocol OAUTHBEARER requires kafkaCluster.oauth"
+        }]),
+    );
 }
 
 fn default_security_protocol() -> String {
@@ -640,10 +678,6 @@ pub struct CheckpointSpec {
     /// Separate checkpoint storage (defaults to backup storage)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub storage: Option<CheckpointStorageSpec>,
-}
-
-fn default_true() -> bool {
-    true
 }
 
 fn default_checkpoint_interval() -> u64 {

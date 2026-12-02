@@ -2,25 +2,35 @@
 //!
 //! Converts KafkaRestore CRD spec to kafka-backup-core configuration.
 
+use kafka_backup_core::schema_registry::{
+    SchemaRegistryConfig, SchemaRestoreOptions, SchemaRestoreStrategy as CoreSchemaRestoreStrategy,
+};
+use kube::Client;
 use std::collections::HashMap;
 
-use kube::Client;
-
-use crate::crd::{
-    BackupRef, HeaderPreflightPolicy, KafkaRestore, OffsetResetSpec, PitrSpec, RollbackSpec,
-    TopicRepartitioningSpec,
+use crate::{
+    crd::{
+        BackupRef, HeaderPreflightPolicy, KafkaRestore, KafkaRestoreSpec, OffsetResetSpec,
+        PitrSpec, RollbackSpec, TopicRepartitioningSpec,
+    },
+    error::Result,
 };
-use crate::error::Result;
 
-use super::backup_config::{
-    build_kafka_config, ResolvedCircuitBreakerConfig, ResolvedKafkaConfig,
-    ResolvedRateLimitingConfig,
+use super::{
+    backup_config::{
+        build_kafka_config, ResolvedCircuitBreakerConfig, ResolvedKafkaConfig,
+        ResolvedRateLimitingConfig,
+    },
+    schema_registry::{resolve_registry, ResolvedRegistryConfig, SchemaRestoreStrategy},
+    storage_config::{build_storage_config, ResolvedStorage},
 };
-use super::storage_config::{build_storage_config, ResolvedStorage};
 
 /// Fully resolved restore configuration
 #[derive(Debug, Clone)]
 pub struct ResolvedRestoreConfig {
+    pub schema_registry: Option<ResolvedRegistryConfig>,
+    pub apicurio_registry: Option<kafka_backup_core::apicurio_registry::ApicurioRegistryConfig>,
+    pub registry_restore: Option<kafka_backup_core::registry_restore::RestoreConfig>,
     /// Source backup location
     pub backup_source: ResolvedBackupSource,
     /// Target Kafka cluster
@@ -116,6 +126,50 @@ pub struct ResolvedOffsetResetConfig {
     pub strategy: String,
 }
 
+pub fn restore_is_dry_run(spec: &KafkaRestoreSpec) -> bool {
+    spec.dry_run
+        || spec
+            .registry_restore
+            .as_ref()
+            .is_some_and(|options| options.dry_run)
+        || spec
+            .schema_registry
+            .as_ref()
+            .filter(|s| s.enabled)
+            .and_then(|s| s.restore_options.as_ref())
+            .is_some_and(|s| s.dry_run)
+}
+
+pub(crate) async fn resolve_restore_registry(
+    spec: &KafkaRestoreSpec,
+) -> Result<Option<ResolvedRegistryConfig>> {
+    let Some(section) = spec.schema_registry.as_ref().filter(|s| s.enabled) else {
+        return Ok(None);
+    };
+    let mut registry = SchemaRegistryConfig::new(&section.url);
+    registry.tls = section.tls.as_ref().map(Into::into);
+    registry.connection = section.connection.as_ref().map(Into::into);
+    registry.restore = section
+        .restore_options
+        .as_ref()
+        .map(|options| SchemaRestoreOptions {
+            strategy: match options.strategy {
+                SchemaRestoreStrategy::PreserveIds => CoreSchemaRestoreStrategy::PreserveIds,
+                SchemaRestoreStrategy::IntoExisting => CoreSchemaRestoreStrategy::IntoExisting,
+            },
+            rewrite_ids: options.rewrite_ids,
+            restore_soft_deleted: options.restore_soft_deleted,
+            restore_global_config: options.restore_global_config,
+            verify: options.verify,
+            max_schema_versions: options.max_schema_versions,
+            subject_mapping: options.subject_mapping.clone(),
+            dry_run: options.dry_run,
+        });
+    resolve_registry(registry, section.auth.as_ref(), spec.oauth.as_ref())
+        .await
+        .map(Some)
+}
+
 /// Build fully resolved restore configuration from CRD
 pub async fn build_restore_config(
     restore: &KafkaRestore,
@@ -126,7 +180,18 @@ pub async fn build_restore_config(
     let backup_source = resolve_backup_ref(&restore.spec.backup_ref, client, namespace).await?;
 
     // Resolve Kafka configuration
-    let kafka = build_kafka_config(&restore.spec.kafka_cluster, client, namespace).await?;
+    let kafka = build_kafka_config(
+        &restore.spec.kafka_cluster,
+        restore.spec.oauth.as_ref(),
+        client,
+        namespace,
+    )
+    .await?;
+    let schema_registry = resolve_restore_registry(&restore.spec).await?;
+    let apicurio_registry =
+        super::apicurio_registry::resolve_apicurio(restore.spec.apicurio_registry.as_ref(), None)
+            .await?;
+    let registry_restore = restore.spec.registry_restore.as_ref().map(Into::into);
 
     // Build PITR config
     let pitr = restore.spec.pitr.as_ref().map(build_pitr_config);
@@ -160,6 +225,9 @@ pub async fn build_restore_config(
             });
 
     Ok(ResolvedRestoreConfig {
+        schema_registry,
+        apicurio_registry,
+        registry_restore,
         backup_source,
         kafka,
         topics: restore.spec.topics.clone(),
@@ -177,7 +245,7 @@ pub async fn build_restore_config(
         rollback,
         rate_limiting,
         circuit_breaker,
-        dry_run: restore.spec.dry_run,
+        dry_run: restore_is_dry_run(&restore.spec),
         produce_batch_size: restore.spec.produce_batch_size,
         produce_acks: restore.spec.produce_acks,
         produce_timeout_ms: restore.spec.produce_timeout_ms,

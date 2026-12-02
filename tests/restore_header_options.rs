@@ -91,6 +91,10 @@ async fn verbatim_restore_settings_reach_core_options() {
 fn struct_literal_fields_are_present() {
     // Guards the field names used by other test fixtures.
     let spec = KafkaRestoreSpec {
+        schema_registry: None,
+        apicurio_registry: None,
+        registry_restore: None,
+        oauth: None,
         backup_ref: BackupRef {
             name: String::new(),
             namespace: None,
@@ -113,6 +117,7 @@ fn struct_literal_fields_are_present() {
             tls_secret: None,
             ca_secret: None,
             sasl_secret: None,
+            oauth: None,
             connection: None,
         },
         topics: vec![],

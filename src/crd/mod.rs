@@ -24,3 +24,7 @@ pub fn generate_crds() -> Vec<String> {
         serde_saphyr::to_string(&KafkaBackupValidation::crd()).unwrap(),
     ]
 }
+
+pub(crate) fn default_true() -> bool {
+    true
+}

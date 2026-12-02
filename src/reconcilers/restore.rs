@@ -12,18 +12,20 @@ use std::time::{Duration, Instant};
 use chrono::Utc;
 use kafka_backup_core::restore::engine::RestoreEngine;
 use kafka_backup_core::restore::ThreePhaseRestore;
+use kafka_backup_core::{config::Config, schema_registry::run as registry};
 use kube::{
     api::{Patch, PatchParams},
     runtime::controller::Action,
     Api, Client, ResourceExt,
 };
 use serde_json::json;
+use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
 use super::status;
 use crate::adapters::{
-    build_restore_config, default_tls_dir, to_core_restore_config, ResolvedBackupSource,
-    ResolvedStorage, TlsFileManager,
+    build_restore_config, default_tls_dir, resolve_restore_registry, restore_is_dry_run,
+    to_core_restore_config, ResolvedBackupSource, ResolvedStorage, TlsFileManager,
 };
 use crate::crd::{KafkaBackup, KafkaRestore};
 use crate::error::{Error, Result};
@@ -31,6 +33,56 @@ use crate::metrics;
 use crate::reconcilers::runs::{self, RunningState};
 
 const KIND: &str = "KafkaRestore";
+
+pub(super) async fn restore_registry_before_records(config: &mut Config) -> Result<()> {
+    let route = super::registry_restore::route(config)?;
+    if route.confluent || route.neutral.is_some() {
+        super::registry_restore::preflight_kafka(config).await?;
+    }
+    let prepared = super::registry_restore::prepare(config, &route).await?;
+    if route.confluent {
+        restore_confluent_before_records(config).await?;
+    }
+    if let Some(prepared) = prepared {
+        super::registry_restore::execute(config, prepared).await?;
+    }
+    Ok(())
+}
+
+async fn restore_confluent_before_records(config: &mut Config) -> Result<()> {
+    let storage = kafka_backup_core::storage::create_backend(&config.storage)
+        .map_err(|e| Error::storage(format!("Cannot open registry snapshot storage: {e}")))?;
+    let cancel = CancellationToken::new();
+    let restore = registry::restore(
+        config,
+        storage,
+        registry::RestoreScope::BeforeRecords,
+        cancel.clone(),
+    );
+    tokio::pin!(restore);
+    let outcome = if let Some(shutdown) = crate::shutdown::current() {
+        tokio::select! {
+            biased;
+            _ = shutdown => {
+                cancel.cancel();
+                let _ = restore.await;
+                return Err(Error::core("Schema Registry restore interrupted; Kafka restore did not start"));
+            }
+            outcome = &mut restore => outcome,
+        }
+    } else {
+        restore.await
+    }.map_err(|e| Error::core(format!("Schema Registry restore failed: {e}")))?;
+    if let Some(outcome) = outcome {
+        if let Some(error) = outcome.error {
+            return Err(Error::core(format!(
+                "Schema Registry restore failed: {error}"
+            )));
+        }
+        info!(report_key = ?outcome.report_key, id_rewrite = ?outcome.id_rewrite, "Schema Registry restore completed");
+    }
+    Ok(())
+}
 
 /// Validate the KafkaRestore spec
 pub fn validate(restore: &KafkaRestore) -> Result<()> {
@@ -100,16 +152,7 @@ pub fn validate(restore: &KafkaRestore) -> Result<()> {
         }
     }
 
-    // Validate TLS configuration: SSL/SASL_SSL requires at least one TLS secret
-    let protocol = restore.spec.kafka_cluster.security_protocol.to_uppercase();
-    if (protocol == "SSL" || protocol == "SASL_SSL")
-        && restore.spec.kafka_cluster.tls_secret.is_none()
-        && restore.spec.kafka_cluster.ca_secret.is_none()
-    {
-        return Err(Error::validation(
-            "securityProtocol SSL/SASL_SSL requires either tlsSecret or caSecret to be configured",
-        ));
-    }
+    crate::adapters::validate_kafka_auth(&restore.spec.kafka_cluster, restore.spec.oauth.as_ref())?;
 
     if let Some(connection) = &restore.spec.kafka_cluster.connection {
         if connection.connections_per_broker == 0 {
@@ -123,7 +166,7 @@ pub fn validate(restore: &KafkaRestore) -> Result<()> {
 }
 
 fn validate_restore_target_safety(restore: &KafkaRestore) -> Result<()> {
-    if restore.spec.dry_run || restore.spec.purge_topics {
+    if restore_is_dry_run(&restore.spec) || restore.spec.purge_topics {
         return Ok(());
     }
 
@@ -198,7 +241,7 @@ pub async fn execute(restore: &KafkaRestore, client: &Client, namespace: &str) -
     runs::record_start(KIND, &restore.metadata);
 
     // Check if this is a dry run
-    if restore.spec.dry_run {
+    if restore_is_dry_run(&restore.spec) {
         info!(name = %name, "Dry run mode - validating restore parameters");
         return execute_dry_run(restore, client, namespace).await;
     }
@@ -328,6 +371,53 @@ async fn execute_dry_run(
     let name = restore.name_any();
     let api: Api<KafkaRestore> = Api::namespaced(client.clone(), namespace);
 
+    if restore.spec.kafka_cluster.oauth.is_some() {
+        let kafka = crate::adapters::build_kafka_config(
+            &restore.spec.kafka_cluster,
+            restore.spec.oauth.as_ref(),
+            client,
+            namespace,
+        )
+        .await?;
+        crate::adapters::to_core_target_kafka_config(&kafka, &[], None)
+            .map_err(|e| Error::config(e.to_string()))?;
+    }
+
+    let apicurio = crate::adapters::apicurio_registry::resolve_apicurio(
+        restore.spec.apicurio_registry.as_ref(),
+        None,
+    )
+    .await?;
+    let resolved = resolve_restore_registry(&restore.spec).await?;
+    if let Some(resolved) = &resolved {
+        resolved
+            .registry
+            .validate()
+            .map_err(|e| Error::config(e.to_string()))?;
+    }
+    if resolved.is_some() || apicurio.is_some() || restore.spec.registry_restore.is_some() {
+        let mut config = Config {
+            mode: kafka_backup_core::config::Mode::Restore,
+            backup_id: String::new(),
+            source: None,
+            target: None,
+            storage: kafka_backup_core::storage::StorageBackendConfig::Filesystem {
+                path: ".".into(),
+            },
+            backup: None,
+            restore: None,
+            offset_storage: None,
+            metrics: None,
+            oauth: None,
+            schema_registry: None,
+            apicurio_registry: apicurio,
+            registry_restore: restore.spec.registry_restore.as_ref().map(Into::into),
+        };
+        crate::adapters::configure_auth(&mut config, None, resolved.as_ref())
+            .map_err(|e| Error::config(e.to_string()))?;
+        super::registry_restore::route(&config)?;
+    }
+
     // TODO: Validate backup exists and is accessible
     // TODO: Validate target cluster is reachable
     // TODO: Validate topics can be created/written to
@@ -397,7 +487,7 @@ async fn execute_restore_internal(
     };
 
     // 3. Convert to kafka-backup-core Config
-    let core_config =
+    let mut core_config =
         to_core_restore_config(&resolved_config, &backup_id, &storage, tls_manager.as_ref())
             .map_err(|e| Error::Core(format!("Failed to build core config: {}", e)))?;
 
@@ -412,6 +502,8 @@ async fn execute_restore_internal(
             tokio::fs::create_dir_all(parent).await?;
         }
     }
+
+    restore_registry_before_records(&mut core_config).await?;
 
     let run_three_phase = core_config
         .restore
@@ -554,4 +646,231 @@ pub async fn update_status_failed(
     });
 
     status::patch_status(&api, &name, status).await
+}
+
+#[cfg(test)]
+mod registry_tests {
+    use super::*;
+
+    fn write_kafka_archive(root: &std::path::Path, with_headers: bool) -> std::path::PathBuf {
+        use kafka_backup_core::{
+            manifest::{BackupManifest, BackupRecord, RecordHeader, SegmentMetadata},
+            offset_headers,
+        };
+
+        let key = "test/orders/0/segment.json";
+        let segment_path = root.join(key);
+        std::fs::create_dir_all(segment_path.parent().unwrap()).unwrap();
+        let headers = if with_headers {
+            vec![
+                RecordHeader {
+                    key: offset_headers::X_ORIGINAL_OFFSET.into(),
+                    value: Some(7i64.to_le_bytes().to_vec()),
+                },
+                RecordHeader {
+                    key: offset_headers::X_ORIGINAL_TIMESTAMP.into(),
+                    value: Some(1000i64.to_le_bytes().to_vec()),
+                },
+            ]
+        } else {
+            Vec::new()
+        };
+        let records = vec![BackupRecord {
+            key: None,
+            value: Some(b"order".to_vec()),
+            headers,
+            timestamp: 1000,
+            offset: 7,
+        }];
+        std::fs::write(&segment_path, serde_json::to_vec(&records).unwrap()).unwrap();
+        let mut manifest = BackupManifest::new("test".into());
+        manifest.source_cluster_id = Some("source".into());
+        manifest
+            .get_or_create_topic("orders")
+            .get_or_create_partition(0)
+            .segments
+            .push(SegmentMetadata {
+                key: key.into(),
+                start_offset: 7,
+                end_offset: 7,
+                start_timestamp: 1000,
+                end_timestamp: 1000,
+                record_count: 1,
+                uncompressed_size: 0,
+                compressed_size: 0,
+                sha256: String::new(),
+                uploaded_at: 0,
+                covered_start_offset: None,
+                covered_end_offset: None,
+                control_records_skipped: 0,
+                aborted_records_dropped: 0,
+            });
+        std::fs::write(
+            root.join("test/manifest.json"),
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
+        segment_path
+    }
+
+    #[tokio::test]
+    async fn kafka_preflight_blocks_confluent_writes_but_allows_valid_archive() {
+        use http_body_util::Full;
+        use hyper::{body::Bytes, server::conn::http1, service::service_fn, Method, Response};
+        use hyper_util::rt::TokioIo;
+        use std::{
+            convert::Infallible,
+            sync::{
+                atomic::{AtomicUsize, Ordering},
+                Arc,
+            },
+        };
+
+        crate::install_crypto_provider();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let writes = Arc::new(AtomicUsize::new(0));
+        let mock = tokio::spawn({
+            let writes = writes.clone();
+            async move {
+                while let Ok((socket, _)) = listener.accept().await {
+                    let writes = writes.clone();
+                    tokio::spawn(http1::Builder::new().serve_connection(
+                        TokioIo::new(socket),
+                        service_fn(move |request| {
+                            if request.method() != Method::GET {
+                                writes.fetch_add(1, Ordering::SeqCst);
+                            }
+                            let body = match request.uri().path() {
+                                "/subjects" => "[]",
+                                "/config" => r#"{"compatibilityLevel":"BACKWARD"}"#,
+                                "/mode" => r#"{"mode":"READWRITE"}"#,
+                                _ => "{}",
+                            };
+                            async move {
+                                Ok::<_, Infallible>(Response::new(Full::new(Bytes::from_static(
+                                    body.as_bytes(),
+                                ))))
+                            }
+                        }),
+                    ));
+                }
+            }
+        });
+
+        for case in [
+            "headers",
+            "corrupt",
+            "missing-segment",
+            "missing-manifest",
+            "corrupt-with-skip",
+            "valid",
+            "valid-with-skip",
+            "valid-with-recovery",
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let segment = write_kafka_archive(root.path(), case == "valid-with-recovery");
+            let mut config: Config = serde_json::from_value(json!({
+                "mode": "restore",
+                "backup_id": "test",
+                "target": {"bootstrap_servers": ["unused:9092"]},
+                "restore": {},
+                "storage": {"backend": "filesystem", "path": root.path()},
+                "schema_registry": {
+                    "url": url,
+                    "connection": {"max_retries": 0},
+                    "restore": {"strategy": "preserve_ids"}
+                }
+            }))
+            .unwrap();
+            let storage = kafka_backup_core::storage::create_backend(&config.storage).unwrap();
+            registry::snapshot(&config, storage).await.unwrap();
+            match case {
+                "headers" | "valid-with-skip" | "corrupt-with-skip" | "valid-with-recovery" => {
+                    let options = config.restore.as_mut().unwrap();
+                    options.reset_consumer_offsets = true;
+                    options.consumer_groups = vec!["orders-consumer".into()];
+                    if case.ends_with("skip") {
+                        options.header_preflight =
+                            kafka_backup_core::config::HeaderPreflightMode::Skip;
+                    }
+                    if case == "corrupt-with-skip" {
+                        std::fs::write(segment, b"invalid JSON").unwrap();
+                    }
+                }
+                "corrupt" => std::fs::write(segment, b"invalid JSON").unwrap(),
+                "missing-segment" => std::fs::remove_file(segment).unwrap(),
+                "missing-manifest" => {
+                    std::fs::remove_file(root.path().join("test/manifest.json")).unwrap()
+                }
+                _ => {}
+            }
+            let before = writes.load(Ordering::SeqCst);
+            let result = restore_registry_before_records(&mut config).await;
+            if case.starts_with("valid") {
+                result.unwrap();
+                assert!(writes.load(Ordering::SeqCst) > before);
+                assert!(!config.restore.as_ref().unwrap().dry_run);
+                if case == "valid-with-skip" {
+                    let options = config.restore.as_ref().unwrap();
+                    assert!(options.reset_consumer_offsets);
+                    assert_eq!(
+                        options.header_preflight,
+                        kafka_backup_core::config::HeaderPreflightMode::Skip
+                    );
+                } else if case == "valid-with-recovery" {
+                    assert!(config.restore.as_ref().unwrap().reset_consumer_offsets);
+                }
+            } else {
+                let error = result.expect_err(case);
+                assert!(
+                    error.to_string().contains("Kafka preflight failed"),
+                    "{case}: {error}"
+                );
+                assert_eq!(writes.load(Ordering::SeqCst), before, "{case}");
+                if case == "headers" {
+                    assert!(error.to_string().contains("header"), "{error}");
+                }
+            }
+        }
+        mock.abort();
+    }
+
+    #[tokio::test]
+    async fn registry_free_restore_does_not_run_additional_preflight() {
+        let root = tempfile::tempdir().unwrap();
+        let mut config: Config = serde_json::from_value(json!({
+            "mode": "restore",
+            "backup_id": "missing",
+            "target": {"bootstrap_servers": ["unused:9092"]},
+            "storage": {"backend": "filesystem", "path": root.path()}
+        }))
+        .unwrap();
+        restore_registry_before_records(&mut config).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn restore_registry_failure_prevents_record_restore_handoff() {
+        crate::install_crypto_provider();
+        let storage = tempfile::tempdir().unwrap();
+        let mut config: Config = serde_json::from_value(json!({
+            "mode": "restore",
+            "backup_id": "missing",
+            "target": {"bootstrap_servers": ["unused:9092"]},
+            "storage": {"backend": "filesystem", "path": storage.path()},
+            "schema_registry": {"url": "http://127.0.0.1:1", "restore": {"strategy": "into_existing"}}
+        }))
+        .unwrap();
+        let manifest = kafka_backup_core::manifest::BackupManifest::new("missing".into());
+        std::fs::create_dir_all(storage.path().join("missing")).unwrap();
+        std::fs::write(
+            storage.path().join("missing/manifest.json"),
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
+        let error = restore_registry_before_records(&mut config)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("Schema Registry restore failed"));
+    }
 }

@@ -2,20 +2,29 @@
 //!
 //! Converts KafkaBackup CRD spec to kafka-backup-core configuration.
 
+use kafka_backup_core::{
+    oauth::OauthConfig,
+    schema_registry::{SchemaBackupOptions, SchemaRegistryConfig, VersionSelection},
+};
 use kube::Client;
 
+use crate::adapters::SchemaVersionSelection;
 use crate::crd::{
-    CheckpointSpec, CircuitBreakerSpec, KafkaBackup, KafkaClusterSpec, KafkaConnectionSpec,
-    MetricsSpec, OnMissingTopicPolicy, RateLimitingSpec,
+    CheckpointSpec, CircuitBreakerSpec, KafkaBackup, KafkaBackupSpec, KafkaClusterSpec,
+    KafkaConnectionSpec, MetricsSpec, OnMissingTopicPolicy, RateLimitingSpec,
 };
-use crate::error::Result;
+use crate::error::{Error, Result};
 
+use super::oauth::{OauthClusterBinding, OauthSpec};
+use super::schema_registry::{resolve_registry, ResolvedRegistryConfig};
 use super::secrets::{get_sasl_credentials, get_tls_credentials_split, TlsCredentials};
 use super::storage_config::{build_storage_config, ResolvedStorage};
 
 /// Fully resolved backup configuration
 #[derive(Debug, Clone)]
 pub struct ResolvedBackupConfig {
+    pub schema_registry: Option<ResolvedRegistryConfig>,
+    pub apicurio_registry: Option<kafka_backup_core::apicurio_registry::ApicurioRegistryConfig>,
     /// Kafka cluster configuration
     pub kafka: ResolvedKafkaConfig,
     /// Topics to backup
@@ -45,7 +54,14 @@ pub struct ResolvedKafkaConfig {
     pub security_protocol: String,
     pub tls: Option<TlsCredentials>,
     pub sasl: Option<SaslCredentials>,
+    pub oauth: Option<ResolvedBrokerOauth>,
     pub connection: ResolvedKafkaConnectionConfig,
+}
+
+#[derive(Debug, Clone)]
+pub struct ResolvedBrokerOauth {
+    pub binding: OauthClusterBinding,
+    pub config: OauthConfig,
 }
 
 /// Resolved Kafka connection tuning
@@ -141,6 +157,44 @@ pub struct ResolvedBackupOptionsConfig {
     pub on_missing_topic: OnMissingTopicPolicy,
 }
 
+pub(crate) async fn resolve_backup_registry(
+    spec: &KafkaBackupSpec,
+) -> Result<Option<ResolvedRegistryConfig>> {
+    let Some(section) = spec.schema_registry.as_ref().filter(|s| s.enabled) else {
+        return Ok(None);
+    };
+    let mut registry = SchemaRegistryConfig::new(&section.url);
+    registry.tls = section.tls.as_ref().map(Into::into);
+    registry.connection = section.connection.as_ref().map(Into::into);
+    registry.backup = section
+        .backup_options
+        .as_ref()
+        .map(|options| SchemaBackupOptions {
+            subjects: options.subjects.clone(),
+            exclude: options.exclude.clone(),
+            include_soft_deleted: options.include_soft_deleted,
+            include_versions: match options.include_versions {
+                SchemaVersionSelection::All => VersionSelection::All,
+                SchemaVersionSelection::Latest => VersionSelection::Latest,
+            },
+            include_references: options.include_references,
+            fail_on_partial: options.fail_on_partial,
+            snapshot_interval: options.snapshot_interval,
+        });
+    if registry
+        .backup_options()
+        .snapshot_interval_or_default()
+        .is_zero()
+    {
+        return Err(Error::config(
+            "Schema Registry snapshot_interval must be greater than zero",
+        ));
+    }
+    resolve_registry(registry, section.auth.as_ref(), spec.oauth.as_ref())
+        .await
+        .map(Some)
+}
+
 /// Build fully resolved backup configuration from CRD
 pub async fn build_backup_config(
     backup: &KafkaBackup,
@@ -148,7 +202,21 @@ pub async fn build_backup_config(
     namespace: &str,
 ) -> Result<ResolvedBackupConfig> {
     // Resolve Kafka configuration
-    let kafka = build_kafka_config(&backup.spec.kafka_cluster, client, namespace).await?;
+    let kafka = build_kafka_config(
+        &backup.spec.kafka_cluster,
+        backup.spec.oauth.as_ref(),
+        client,
+        namespace,
+    )
+    .await?;
+
+    let schema_registry = resolve_backup_registry(&backup.spec).await?;
+    let apicurio = backup.spec.apicurio_registry.as_ref();
+    let apicurio_registry = super::apicurio_registry::resolve_apicurio(
+        apicurio.map(|spec| &spec.registry),
+        apicurio.and_then(|spec| spec.backup_options.as_ref()),
+    )
+    .await?;
 
     // Resolve storage configuration
     let storage = build_storage_config(&backup.spec.storage, client, namespace).await?;
@@ -193,6 +261,8 @@ pub async fn build_backup_config(
     };
 
     Ok(ResolvedBackupConfig {
+        schema_registry,
+        apicurio_registry,
         kafka,
         topics: backup.spec.topics.clone(),
         exclude_topics: backup.spec.exclude_topics.clone(),
@@ -207,11 +277,76 @@ pub async fn build_backup_config(
 }
 
 /// Build Kafka cluster configuration with resolved credentials
+pub(crate) fn validate_kafka_auth(
+    kafka: &KafkaClusterSpec,
+    oauth: Option<&OauthSpec>,
+) -> Result<()> {
+    let protocol = kafka.security_protocol.to_ascii_uppercase();
+    if let Some(binding) = &kafka.oauth {
+        if !matches!(protocol.as_str(), "SASL_SSL" | "OAUTHBEARER") {
+            return Err(Error::validation(
+                "spec.kafkaCluster.oauth requires securityProtocol SASL_SSL or OAUTHBEARER (TLS)",
+            ));
+        }
+        if kafka.sasl_secret.is_some() {
+            return Err(Error::validation(
+                "spec.kafkaCluster.oauth and spec.kafkaCluster.saslSecret are mutually exclusive",
+            ));
+        }
+        if binding.provider.trim().is_empty() {
+            return Err(Error::validation(
+                "spec.kafkaCluster.oauth.provider must not be blank",
+            ));
+        }
+        binding.extensions.to_map().map_err(|err| {
+            Error::validation(format!("Invalid spec.kafkaCluster.oauth.extensions: {err}"))
+        })?;
+        if !oauth.is_some_and(|spec| spec.providers.contains_key(&binding.provider)) {
+            return Err(Error::validation(format!(
+                "spec.kafkaCluster.oauth.provider '{}' is not defined in spec.oauth.providers",
+                binding.provider
+            )));
+        }
+    } else {
+        if protocol == "OAUTHBEARER"
+            || kafka
+                .sasl_secret
+                .as_ref()
+                .is_some_and(|sasl| sasl.mechanism.eq_ignore_ascii_case("OAUTHBEARER"))
+        {
+            return Err(Error::validation(
+                "OAUTHBEARER requires spec.kafkaCluster.oauth, not spec.kafkaCluster.saslSecret",
+            ));
+        }
+        if matches!(protocol.as_str(), "SSL" | "SASL_SSL")
+            && kafka.tls_secret.is_none()
+            && kafka.ca_secret.is_none()
+        {
+            return Err(Error::validation(
+                "securityProtocol SSL/SASL_SSL requires either tlsSecret or caSecret to be configured",
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub async fn build_kafka_config(
     kafka: &KafkaClusterSpec,
+    oauth: Option<&OauthSpec>,
     client: &Client,
     namespace: &str,
 ) -> Result<ResolvedKafkaConfig> {
+    validate_kafka_auth(kafka, oauth)?;
+    let oauth = match (&kafka.oauth, oauth) {
+        (Some(binding), Some(spec)) => Some(ResolvedBrokerOauth {
+            binding: binding.clone(),
+            config: spec
+                .resolve_provider(&binding.provider)
+                .await
+                .map_err(|err| Error::config(format!("spec.kafkaCluster.oauth: {err}")))?,
+        }),
+        _ => None,
+    };
     // Resolve TLS credentials if configured
     let has_tls = kafka.tls_secret.is_some();
     let has_ca = kafka.ca_secret.is_some();
@@ -265,6 +400,7 @@ pub async fn build_kafka_config(
         security_protocol: kafka.security_protocol.clone(),
         tls,
         sasl,
+        oauth,
         connection: kafka
             .connection
             .as_ref()
@@ -378,6 +514,7 @@ mod produce_api_version_tests {
             security_protocol: "PLAINTEXT".to_string(),
             tls: None,
             sasl: None,
+            oauth: None,
             connection: connection(serde_json::json!({ "produceApiVersion": 7 })),
         };
         let core = crate::adapters::core_integration::to_core_connection_config(&resolved);

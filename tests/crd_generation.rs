@@ -95,6 +95,90 @@ fn generated_crd_schemas_avoid_unsupported_kubernetes_keywords() {
         violations.join("\n")
     );
 
+    for (kind, options) in [
+        ("KafkaBackup", "backupOptions"),
+        ("KafkaRestore", "restoreOptions"),
+    ] {
+        let crd = crds
+            .iter()
+            .find(|crd| crd["spec"]["names"]["kind"] == kind)
+            .unwrap();
+        let spec = &crd["spec"]["versions"][0]["schema"]["openAPIV3Schema"]["properties"]["spec"]
+            ["properties"];
+        for field in ["tls", "connection", options] {
+            let schema = &spec["schemaRegistry"]["properties"][field];
+            assert_eq!(schema["type"], "object", "{kind}.{field}");
+        }
+        let apicurio = &spec["apicurioRegistry"]["properties"];
+        assert_eq!(apicurio["apiVersion"]["enum"], json!(["v2", "v3"]));
+        assert_eq!(
+            apicurio["auth"]["properties"]["clientSecretFilePath"]["type"],
+            "string"
+        );
+        assert_eq!(
+            apicurio["connection"]["properties"]["rate_limit_rps"]["default"],
+            50
+        );
+        if kind == "KafkaBackup" {
+            for field in ["schemaRegistry", "apicurioRegistry"] {
+                let interval =
+                    &spec[field]["properties"]["backupOptions"]["properties"]["snapshotInterval"];
+                assert_eq!(interval["type"], "string", "{field}.snapshotInterval");
+                assert!(interval.get("properties").is_none());
+            }
+            assert_eq!(
+                apicurio["backupOptions"]["properties"]["includeExport"]["default"],
+                true
+            );
+            assert!(spec["registryRestore"].is_null());
+        } else {
+            assert!(apicurio["backupOptions"].is_null());
+            let serializers = &spec["registryRestore"]["properties"]["serializers"];
+            assert_eq!(
+                serializers["additionalProperties"]["required"],
+                json!(["key", "value"])
+            );
+            assert_eq!(
+                serializers["additionalProperties"]["properties"]["value"]["properties"]["source"]
+                    ["properties"]["type"]["type"],
+                "string"
+            );
+        }
+        let auth = &spec["schemaRegistry"]["properties"]["auth"];
+        assert_eq!(auth["type"], "object");
+        assert!(auth["x-kubernetes-preserve-unknown-fields"].is_null());
+        for (kind, fields) in [
+            ("basic", ["usernameFilePath", "passwordFilePath"]),
+            ("mtls", ["client_cert", "client_key"]),
+        ] {
+            let rule = auth["x-kubernetes-validations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|validation| validation["rule"].as_str())
+                .find(|rule| rule.starts_with(&format!("self.type == '{kind}' ?")))
+                .unwrap();
+            assert!(rule.contains(&format!(
+                "? has(self.{}) && has(self.{})",
+                fields[0], fields[1]
+            )));
+            for field in fields {
+                assert_eq!(auth["properties"][field]["type"], "string");
+                assert!(auth["properties"][field]["pattern"].is_string());
+            }
+        }
+        for field in ["username", "password"] {
+            assert!(auth["properties"].get(field).is_none());
+        }
+        let registry = &spec["schemaRegistry"]["properties"];
+        for field in ["oauth", "providers", "cache"] {
+            assert!(
+                registry.get(field).is_none(),
+                "{kind} exposes schemaRegistry.{field} outside auth"
+            );
+        }
+    }
+
     let restore = crds
         .iter()
         .find(|crd| crd["spec"]["names"]["kind"] == "KafkaRestore")

@@ -7,13 +7,18 @@
 //! - Status updates
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::path::Path;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use cron::Schedule;
 use kafka_backup_core::backup::BackupEngine;
+use kafka_backup_core::metrics::{MetricsReport, PrometheusMetrics};
+use kafka_backup_core::{
+    config::Config, schema_registry::run as registry, storage::StorageBackend,
+};
 use kube::{
     api::{Patch, PatchParams},
     runtime::controller::Action,
@@ -21,6 +26,7 @@ use kube::{
 };
 use serde_json::json;
 use std::str::FromStr;
+use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
 use super::status;
@@ -127,16 +133,7 @@ pub fn validate(backup: &KafkaBackup) -> Result<()> {
         }
     }
 
-    // Validate TLS configuration: SSL/SASL_SSL requires at least one TLS secret
-    let protocol = backup.spec.kafka_cluster.security_protocol.to_uppercase();
-    if (protocol == "SSL" || protocol == "SASL_SSL")
-        && backup.spec.kafka_cluster.tls_secret.is_none()
-        && backup.spec.kafka_cluster.ca_secret.is_none()
-    {
-        return Err(Error::validation(
-            "securityProtocol SSL/SASL_SSL requires either tlsSecret or caSecret to be configured",
-        ));
-    }
+    crate::adapters::validate_kafka_auth(&backup.spec.kafka_cluster, backup.spec.oauth.as_ref())?;
 
     if let Some(connection) = &backup.spec.kafka_cluster.connection {
         if connection.connections_per_broker == 0 {
@@ -558,7 +555,372 @@ fn core_metrics_enabled(resolved: &ResolvedBackupConfig) -> bool {
         .unwrap_or(true)
 }
 
-/// Execute the actual backup using kafka-backup-core library
+async fn snapshot_registry(config: &Config, storage: &Arc<dyn StorageBackend>) -> Result<()> {
+    let options = registry::enabled(config)
+        .expect("enabled snapshot")
+        .backup_options();
+    match registry::snapshot(config, Arc::clone(storage)).await {
+        Ok(manifest) => {
+            info!(backup_id = %config.backup_id, subjects = manifest.subjects_count, "Schema Registry snapshot completed");
+            Ok(())
+        }
+
+        Err(error) => {
+            warn!(backup_id = %config.backup_id, %error, "Schema Registry snapshot failed");
+            if options.fail_on_partial {
+                Err(Error::core(format!(
+                    "Schema Registry snapshot failed: {error}"
+                )))
+            } else {
+                Ok(())
+            }
+        }
+    }
+}
+
+fn enabled_apicurio(
+    config: &Config,
+) -> Option<&kafka_backup_core::apicurio_registry::ApicurioRegistryConfig> {
+    config
+        .apicurio_registry
+        .as_ref()
+        .filter(|registry| registry.enabled)
+}
+
+async fn snapshot_apicurio(config: &Config, storage: &Arc<dyn StorageBackend>) -> Result<()> {
+    let options = enabled_apicurio(config)
+        .expect("enabled Apicurio snapshot")
+        .backup_options();
+    match kafka_backup_core::apicurio_registry::snapshot(config, Arc::clone(storage)).await {
+        Ok(manifest) => {
+            info!(backup_id = %config.backup_id, artifacts = manifest.artifacts_count, "Apicurio Registry snapshot completed");
+            Ok(())
+        }
+        Err(error) => {
+            warn!(backup_id = %config.backup_id, %error, "Apicurio Registry snapshot failed");
+            if options.fail_on_partial {
+                Err(Error::core(format!(
+                    "Apicurio Registry snapshot failed: {error}"
+                )))
+            } else {
+                Ok(())
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod registry_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn snapshot_writes_to_backup_storage_and_honors_fail_on_partial() {
+        use http_body_util::Full;
+        use hyper::{body::Bytes, server::conn::http1, service::service_fn, Response};
+        use hyper_util::rt::TokioIo;
+        use kafka_backup_core::schema_registry::SchemaRegistryConfig;
+        use std::{
+            convert::Infallible,
+            sync::atomic::{AtomicBool, Ordering},
+        };
+        use tokio::net::TcpListener;
+
+        crate::install_crypto_provider();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let fail = Arc::new(AtomicBool::new(false));
+        let mock = tokio::spawn({
+            let fail = fail.clone();
+            async move {
+                while let Ok((socket, _)) = listener.accept().await {
+                    let fail = fail.clone();
+                    tokio::spawn(http1::Builder::new().serve_connection(
+                        TokioIo::new(socket),
+                        service_fn(move |request| {
+                            let (status, body) = if fail.load(Ordering::Relaxed) {
+                                (400, r#"{"error_code":400,"message":"test rejection"}"#)
+                            } else {
+                                match request.uri().path() {
+                                    "/subjects" => (200, "[]"),
+                                    "/config" => (200, r#"{"compatibilityLevel":"BACKWARD"}"#),
+                                    "/mode" => (200, r#"{"mode":"READWRITE"}"#),
+                                    "/apis/registry/v3/groups" => {
+                                        (200, r#"{"count":0,"groups":[]}"#)
+                                    }
+                                    "/apis/registry/v3/groups/default/artifacts" => {
+                                        (200, r#"{"count":0,"artifacts":[]}"#)
+                                    }
+                                    "/apis/registry/v3/admin/rules" => (200, "[]"),
+                                    _ => (404, "{}"),
+                                }
+                            };
+                            async move {
+                                Ok::<_, Infallible>(
+                                    Response::builder()
+                                        .status(status)
+                                        .body(Full::new(Bytes::from_static(body.as_bytes())))
+                                        .unwrap(),
+                                )
+                            }
+                        }),
+                    ));
+                }
+            }
+        });
+        let root = tempfile::tempdir().unwrap();
+        let mut config: Config = serde_json::from_value(json!({
+            "mode": "backup", "backup_id": "test",
+            "storage": {"backend": "filesystem", "path": root.path()},
+        }))
+        .unwrap();
+        config.schema_registry = Some(SchemaRegistryConfig::new(&url));
+        let mut apicurio = kafka_backup_core::apicurio_registry::ApicurioRegistryConfig::new(url);
+        apicurio.backup = Some(
+            kafka_backup_core::apicurio_registry::config::ApicurioBackupOptions {
+                include_export: false,
+                ..Default::default()
+            },
+        );
+        config.apicurio_registry = Some(apicurio);
+        let storage = kafka_backup_core::storage::create_backend(&config.storage).unwrap();
+        snapshot_registry(&config, &storage).await.unwrap();
+        snapshot_apicurio(&config, &storage).await.unwrap();
+        assert!(root
+            .path()
+            .join("test/schema-registry/_global_config.json")
+            .is_file());
+        assert!(root
+            .path()
+            .join("test/apicurio-registry/_manifest.json")
+            .is_file());
+
+        fail.store(true, Ordering::Relaxed);
+        snapshot_registry(&config, &storage).await.unwrap();
+        snapshot_apicurio(&config, &storage).await.unwrap();
+        config.schema_registry.as_mut().unwrap().backup =
+            Some(kafka_backup_core::schema_registry::SchemaBackupOptions {
+                fail_on_partial: true,
+                ..Default::default()
+            });
+        assert!(snapshot_registry(&config, &storage).await.is_err());
+        config
+            .apicurio_registry
+            .as_mut()
+            .unwrap()
+            .backup
+            .as_mut()
+            .unwrap()
+            .fail_on_partial = true;
+        assert!(snapshot_apicurio(&config, &storage).await.is_err());
+
+        for apicurio in [false, true] {
+            let stop_snapshots = CancellationToken::new();
+            let stop_backup = CancellationToken::new();
+            let (shutdown, _) = tokio::sync::broadcast::channel(1);
+            let run = async {
+                // Exercise cancellation before the engine has subscribed.
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                let mut receiver = shutdown.subscribe();
+                receiver.recv().await.unwrap();
+                Ok::<_, Error>("flushed")
+            };
+            let backup = run_with_graceful_stop(run, &stop_backup, shutdown.clone(), "test");
+            let periodic = run_periodic_snapshots(
+                Duration::from_millis(10),
+                &stop_snapshots,
+                &stop_backup,
+                || async {
+                    if apicurio {
+                        snapshot_apicurio(&config, &storage).await
+                    } else {
+                        snapshot_registry(&config, &storage).await
+                    }
+                },
+            );
+            let peer = run_periodic_snapshots(
+                Duration::from_secs(60),
+                &stop_snapshots,
+                &stop_backup,
+                || async { Ok(()) },
+            );
+            let (backup, periodic, peer) = tokio::time::timeout(Duration::from_secs(3), async {
+                tokio::join!(backup, periodic, peer)
+            })
+            .await
+            .expect("fatal snapshot must stop the engine and both periodic loops");
+            assert_eq!(backup.unwrap(), "flushed");
+            let error = periodic.unwrap_err().to_string();
+            assert!(
+                error.contains(if apicurio {
+                    "Apicurio Registry snapshot failed"
+                } else {
+                    "Schema Registry snapshot failed"
+                }),
+                "{error}"
+            );
+            peer.unwrap();
+        }
+
+        config
+            .schema_registry
+            .as_mut()
+            .unwrap()
+            .backup
+            .as_mut()
+            .unwrap()
+            .fail_on_partial = false;
+        config
+            .apicurio_registry
+            .as_mut()
+            .unwrap()
+            .backup
+            .as_mut()
+            .unwrap()
+            .fail_on_partial = false;
+        for apicurio in [false, true] {
+            let stop_snapshots = CancellationToken::new();
+            let stop_backup = CancellationToken::new();
+            let attempts = std::sync::atomic::AtomicUsize::new(0);
+            tokio::time::timeout(
+                Duration::from_secs(3),
+                run_periodic_snapshots(
+                    Duration::from_millis(10),
+                    &stop_snapshots,
+                    &stop_backup,
+                    || async {
+                        let result = if apicurio {
+                            snapshot_apicurio(&config, &storage).await
+                        } else {
+                            snapshot_registry(&config, &storage).await
+                        };
+                        if attempts.fetch_add(1, Ordering::SeqCst) == 1 {
+                            stop_snapshots.cancel();
+                        }
+                        result
+                    },
+                ),
+            )
+            .await
+            .expect("nonfatal snapshot errors must not stop periodic refreshes")
+            .unwrap();
+            assert_eq!(attempts.load(Ordering::SeqCst), 2);
+            assert!(!stop_backup.is_cancelled());
+        }
+        mock.abort();
+    }
+
+    #[tokio::test]
+    async fn completed_backup_stops_periodic_snapshots_without_requesting_shutdown() {
+        let stop_snapshots = CancellationToken::new();
+        let stop_backup = CancellationToken::new();
+        let (shutdown, mut receiver) = tokio::sync::broadcast::channel(1);
+        let backup = async {
+            let result = run_with_graceful_stop(
+                async { Ok::<_, Error>(()) },
+                &stop_backup,
+                shutdown,
+                "test",
+            )
+            .await;
+            stop_snapshots.cancel();
+            result
+        };
+        let periodic = run_periodic_snapshots(
+            Duration::from_secs(60),
+            &stop_snapshots,
+            &stop_backup,
+            || async { panic!("completed backup must not start a snapshot") },
+        );
+        let (backup, periodic) = tokio::join!(backup, periodic);
+        backup.unwrap();
+        periodic.unwrap();
+        assert!(!stop_backup.is_cancelled());
+        assert!(receiver.try_recv().is_err());
+    }
+}
+
+async fn run_periodic_snapshots<F, S>(
+    interval: Duration,
+    stop_snapshots: &CancellationToken,
+    stop_backup: &CancellationToken,
+    mut snapshot: F,
+) -> Result<()>
+where
+    F: FnMut() -> S,
+    S: Future<Output = Result<()>>,
+{
+    let mut ticker = tokio::time::interval(interval);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {
+            biased;
+            _ = stop_snapshots.cancelled() => return Ok(()),
+            _ = ticker.tick() => {
+                if let Err(error) = snapshot().await {
+                    stop_backup.cancel();
+                    stop_snapshots.cancel();
+                    return Err(error);
+                }
+            }
+        }
+    }
+}
+
+async fn run_with_graceful_stop<F: Future>(
+    run: F,
+    stop: &CancellationToken,
+    shutdown: tokio::sync::broadcast::Sender<()>,
+    name: &str,
+) -> F::Output {
+    tokio::pin!(run);
+    tokio::select! {
+        biased;
+        result = &mut run => return result,
+        _ = stop.cancelled() => {}
+    }
+    info!(%name, "Stopping the running backup engine gracefully");
+    // The engine subscribes after asynchronous startup work. Retry until its
+    // receiver exists so an early snapshot failure cannot lose the stop signal.
+    let mut retry = tokio::time::interval(Duration::from_millis(100));
+    loop {
+        tokio::select! {
+            biased;
+            result = &mut run => return result,
+            _ = retry.tick() => {
+                if shutdown.send(()).is_ok() {
+                    return run.await;
+                }
+            }
+        }
+    }
+}
+
+async fn run_backup_engine(
+    config: Config,
+    prometheus: Option<Arc<PrometheusMetrics>>,
+    name: &str,
+    stop: &CancellationToken,
+) -> Result<MetricsReport> {
+    let engine = BackupEngine::new_with_metrics(config, prometheus)
+        .await
+        .map_err(|e| Error::core(format!("Failed to create backup engine: {e}")))?;
+    let stop_forwarder = crate::shutdown::current().map(|shutdown| {
+        let stop = stop.clone();
+        let name = name.to_owned();
+        tokio::spawn(async move {
+            shutdown.await;
+            info!(%name, "Operator shutting down; stopping the running backup engine");
+            stop.cancel();
+        })
+    });
+    let result = run_with_graceful_stop(engine.run(), stop, engine.shutdown_handle(), name).await;
+    if let Some(task) = stop_forwarder {
+        task.abort();
+    }
+    result.map_err(|e| Error::core(format!("Backup execution failed: {e}")))?;
+    Ok(engine.metrics().report())
+}
+
 async fn execute_backup_internal(
     backup: &KafkaBackup,
     client: &Client,
@@ -592,6 +954,14 @@ async fn execute_backup_internal(
     // 3. Convert to kafka-backup-core Config
     let core_config = to_core_backup_config(&resolved_config, &backup_id, tls_manager.as_ref())
         .map_err(|e| Error::Core(format!("Failed to build core config: {}", e)))?;
+    let registry_snapshot = (registry::enabled(&core_config).is_some()
+        || enabled_apicurio(&core_config).is_some())
+    .then(|| {
+        kafka_backup_core::storage::create_backend(&core_config.storage)
+            .map(|storage| (core_config.clone(), storage))
+            .map_err(|e| Error::storage(format!("Cannot open registry snapshot storage: {e}")))
+    })
+    .transpose()?;
 
     info!(
         name = %name,
@@ -627,42 +997,92 @@ async fn execute_backup_internal(
         None
     };
 
-    let engine = BackupEngine::new_with_metrics(core_config, core_prometheus)
-        .await
-        .map_err(|e| Error::Core(format!("Failed to create backup engine: {}", e)))?;
-
-    // 6. Get metrics handle for tracking progress
-    let metrics_handle = engine.metrics();
-
-    // 6b. Stop the engine gracefully when the operator is asked to shut down
-    // (SIGTERM during a rollout, node drain or eviction): it checkpoints and
-    // returns instead of being cut off mid-run, and the leader lease is only
-    // released once this reconcile has returned (issue #79).
-    let stop_forwarder = crate::shutdown::current().map(|shutdown| {
-        let handle = engine.shutdown_handle();
-        let name = name.clone();
-        tokio::spawn(async move {
-            shutdown.await;
-            info!(name = %name, "Operator shutting down; stopping the running backup engine");
-            let _ = handle.send(());
-        })
-    });
-
-    // 7. Run the backup (must run in the same working directory as engine was created)
-    let run_result = engine.run().await;
-    if let Some(task) = stop_forwarder {
-        task.abort();
-    }
+    let stop_snapshots = CancellationToken::new();
+    let stop_backup = CancellationToken::new();
+    let run_backup = async {
+        let result = run_backup_engine(core_config, core_prometheus, &name, &stop_backup).await;
+        stop_snapshots.cancel();
+        result
+    };
+    let periodic = async {
+        if let Some((config, storage)) = &registry_snapshot {
+            if resolved_config.backup_options.continuous {
+                let Some(registry) = registry::enabled(config) else {
+                    return Ok(());
+                };
+                let options = registry.backup_options();
+                return run_periodic_snapshots(
+                    options.snapshot_interval_or_default(),
+                    &stop_snapshots,
+                    &stop_backup,
+                    || snapshot_registry(config, storage),
+                )
+                .await;
+            }
+        }
+        Ok(())
+    };
+    let apicurio_periodic = async {
+        if let Some((config, storage)) = &registry_snapshot {
+            if resolved_config.backup_options.continuous {
+                let Some(apicurio) = enabled_apicurio(config) else {
+                    return Ok(());
+                };
+                return run_periodic_snapshots(
+                    apicurio.backup_options().snapshot_interval_or_default(),
+                    &stop_snapshots,
+                    &stop_backup,
+                    || snapshot_apicurio(config, storage),
+                )
+                .await;
+            }
+        }
+        Ok(())
+    };
+    let (run_result, periodic_result, apicurio_periodic_result) =
+        tokio::join!(run_backup, periodic, apicurio_periodic);
 
     // Restore original working directory after backup completes
     if let Some(ref orig) = original_dir {
         let _ = std::env::set_current_dir(orig);
     }
 
-    run_result.map_err(|e| Error::Core(format!("Backup execution failed: {}", e)))?;
-
-    // 8. Extract final metrics
-    let metrics_report = metrics_handle.report();
+    for error in [
+        periodic_result.as_ref().err(),
+        apicurio_periodic_result.as_ref().err(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        warn!(%name, %error, "Fatal periodic registry snapshot failure");
+    }
+    let final_snapshot = registry_snapshot
+        .as_ref()
+        .filter(|_| periodic_result.is_ok() && apicurio_periodic_result.is_ok());
+    let (registry_result, apicurio_result) = if let Some((config, storage)) = final_snapshot {
+        tokio::join!(
+            async {
+                if registry::enabled(config).is_some() {
+                    snapshot_registry(config, storage).await?;
+                }
+                Ok::<_, Error>(())
+            },
+            async {
+                if enabled_apicurio(config).is_some() {
+                    snapshot_apicurio(config, storage).await?;
+                }
+                Ok::<_, Error>(())
+            }
+        )
+    } else {
+        (Ok(()), Ok(()))
+    };
+    // Keep the Kafka error primary even when the final registry pass also failed.
+    let metrics_report = run_result?;
+    periodic_result?;
+    apicurio_periodic_result?;
+    registry_result?;
+    apicurio_result?;
 
     info!(
         name = %name,
