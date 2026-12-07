@@ -1723,9 +1723,9 @@ dependencies = [
 
 [[package]]
 name = "kafka-backup-core"
-version = "0.30.3"
+version = "0.31.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "53dc91c3184a0361efac0dd0b8215a26c3592a6e02e80891dc1ff24283725576"
+checksum = "f24cf46cf083f3cbb5d37743c1850dacdbaaa88cc4309ac286162653c36fc7e7"
 dependencies = [
  "anyhow",
  "async-trait",
