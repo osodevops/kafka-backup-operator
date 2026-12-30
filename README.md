@@ -93,6 +93,15 @@ The operator provides five CRDs for managing Kafka backup and restore operations
 
 ## Upgrade Notes
 
+### 1.9.4
+
+Embeds core `0.32`. A restore's memory no longer grows with the number of
+records, so a limit that was raised for large restores can be lowered again:
+plan for one compressed segment plus about 16 MB per partition restored at the
+same time. `messageCount` compares a compacted topic by key when it holds fewer
+records than the archive. New segments are stored under
+`topics/<topic>/<topic_id>/`; existing backup sets are continued. No CRD change.
+
 ### 1.9.3
 
 Each failed resource is logged once at `ERROR` as
@@ -567,8 +576,10 @@ archive instead. Inspect `status.nextScheduledValidation`, `startTime` and
 
 The message count check reads the configured target Kafka cluster; it is not a
 restore dry-run. Compare a completed restore in a quiet target with the same
-selected topics. New records, target retention or compaction can produce a real
-count difference. `restore --dry-run` and `validate-restore` are separate core
+selected topics. New records or target retention can produce a real count
+difference. A compacted topic that holds fewer records than the archive is
+compared by the latest value of every key instead; the result is in the
+partition's `compaction` object in `status.checkResults[].data`. `restore --dry-run` and `validate-restore` are separate core
 CLI operations that inspect the archive without producing records.
 
 ### Restore from Backup

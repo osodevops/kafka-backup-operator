@@ -1,5 +1,47 @@
 # Changelog
 
+## 1.9.4 - 2026-12-30
+
+### Fixed
+
+- **A restore no longer runs the operator out of memory**
+  ([kafka-backup#274](https://github.com/osodevops/kafka-backup/issues/274)).
+  Core kept one offset mapping entry per restored record and decoded every
+  segment as a whole, so the pod's memory grew for the whole restore. It is now
+  independent of the number of records: about one compressed segment and 16 MB
+  of records per partition restored at the same time.
+- **A `messageCount` check failed for compacted topics that had lost nothing**
+  ([kafka-backup#288](https://github.com/osodevops/kafka-backup/issues/288)).
+  Kafka removes superseded records of a compacted topic at any time after a
+  backup or a restore. When such a topic is short, the check compares the
+  latest archived value of every key instead. The result is in
+  `status.checkResults[].data.topic_counts[].partitions[].compaction`.
+- **Consumer groups could be reset to wrong offsets** after restoring a topic
+  that had itself been restored before it was backed up, and restored records
+  carried the `x-original-*` headers twice
+  ([kafka-backup#286](https://github.com/osodevops/kafka-backup/issues/286)).
+
+### Changed
+
+- Embed `kafka-backup-core` 0.32 (from 0.30.3). It negotiates the Kafka API
+  version of every request, so `connection.produceApiVersion` is no longer
+  needed for Redpanda. New segments are stored under
+  `topics/<topic>/<topic_id>/partition=<n>/` when the broker reports a topic
+  ID; existing backups are continued and restored unchanged. A restore no
+  longer brings back a topic that the backup found deleted before the restore
+  point.
+- Offset mapping reports are stored as runs of consecutive offsets. Reports of
+  earlier versions can still be read by `KafkaOffsetReset`.
+
+### Security
+
+- Update `serde_json` to 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650,
+  RUSTSEC-2026-0659).
+- Update the Kubernetes client to 5.3.0 (RUSTSEC-2026-0600). The operator was
+  not affected: it uses rustls, and the advisory is about the OpenSSL backend.
+
+No CRD change.
+
 ## 1.9.3 - 2026-11-24
 
 ### Changed

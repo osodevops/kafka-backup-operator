@@ -409,6 +409,9 @@ mod tests {
             partitions: Vec::new(),
             source_replication_factor: None,
             configurations: Default::default(),
+            topic_id: None,
+            first_seen: None,
+            deleted_at: None,
         });
 
         fs::write(

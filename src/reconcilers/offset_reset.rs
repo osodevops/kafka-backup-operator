@@ -540,12 +540,11 @@ async fn load_offset_mapping(
 
 /// Read an offset mapping report written by a restore.
 ///
-/// The report holds one entry per restored record, tens of millions for a large
-/// restore, so it is parsed straight from the file: reading it into a string
-/// first needs the whole file in memory on top of the parsed mapping
-/// (kafka-backup#244 is the same problem on the writing side). Reads both the
-/// compact reports of core 0.26.1+ and the pretty-printed ones of earlier
-/// releases. Errors keep their previous types: a missing or unreadable file is
+/// A report written before core 0.32 holds one entry per restored record, tens
+/// of millions for a large restore, so it is parsed straight from the file:
+/// reading it into a string first needs the whole file in memory
+/// (kafka-backup#244 is the same problem on the writing side). Core folds the
+/// entries into runs as it reads them. Reads the reports of every release. Errors keep their previous types: a missing or unreadable file is
 /// a storage error, invalid JSON a serialization error.
 async fn read_offset_mapping_file(path: &str) -> Result<OffsetMapping> {
     let path = path.to_string();
@@ -1117,10 +1116,10 @@ fn detailed_mapping_target_contains(
     mapping
         .detailed_mappings
         .get(&detailed_mapping_key(topic, partition))
-        .and_then(|pairs| {
-            let min = pairs.iter().map(|pair| pair.target_offset).min()?;
-            let max = pairs.iter().map(|pair| pair.target_offset).max()?;
-            Some(offset >= min && offset <= max.saturating_add(1))
+        .and_then(|mapped| {
+            let start = mapped.runs().iter().map(|run| run.target_start).min()?;
+            let end = mapped.runs().iter().map(|run| run.target_end()).max()?;
+            Some((start..=end).contains(&offset))
         })
         .unwrap_or(false)
 }
@@ -1131,19 +1130,15 @@ fn lookup_target_offset_without_extrapolating(
     partition: i32,
     source_offset: i64,
 ) -> Option<i64> {
-    let pairs = mapping
+    // Sorted by source offset. One past the last record is a valid position:
+    // the group had consumed everything.
+    let runs = mapping
         .detailed_mappings
-        .get(&detailed_mapping_key(topic, partition))?;
-    let min_source = pairs.iter().map(|pair| pair.source_offset).min()?;
-    let max_source = pairs.iter().map(|pair| pair.source_offset).max()?;
-
-    if source_offset < min_source || source_offset > max_source.saturating_add(1) {
+        .get(&detailed_mapping_key(topic, partition))?
+        .runs();
+    let mapped = runs.first()?.source_start..=runs.last()?.source_end();
+    if !mapped.contains(&source_offset) {
         return None;
-    }
-
-    if source_offset == max_source.saturating_add(1) {
-        let max_target = pairs.iter().map(|pair| pair.target_offset).max()?;
-        return Some(max_target.saturating_add(1));
     }
 
     mapping.lookup_target_offset(topic, partition, source_offset)
@@ -1612,6 +1607,60 @@ mod issue224_tests {
             mapping.add_detailed("orders-r7", 0, 1_000 + i, i, 1_700_000_000_000 + i);
         }
         mapping
+    }
+
+    /// Core before 0.32 wrote one entry per record. Such a report may still be
+    /// on a PVC and must resolve like the runs written since.
+    #[tokio::test]
+    async fn offset_mapping_file_with_one_entry_per_record_is_read() {
+        let entries: Vec<_> = (0..100i64)
+            .map(|i| {
+                serde_json::json!({"source_offset": 1_000 + i, "target_offset": i,
+                                   "timestamp": 1_700_000_000_000i64 + i})
+            })
+            .collect();
+        let report = serde_json::json!({
+            "entries": {}, "detailed_mappings": {"orders-r7/0": entries},
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old.json");
+        std::fs::write(&path, report.to_string()).unwrap();
+        let read = read_offset_mapping_file(path.to_str().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            read.detailed_mappings,
+            sample_mapping().detailed_mappings,
+            "same mapping as the current form"
+        );
+    }
+
+    /// Source offsets 10-14 and 20-24 were restored to 0-4 and 5-9.
+    #[test]
+    fn mapping_bounds_include_the_end_and_nothing_beyond() {
+        let mut mapping = OffsetMapping::new();
+        for i in 0..5 {
+            mapping.add_detailed("orders", 0, 10 + i, i, 0);
+        }
+        for i in 0..5 {
+            mapping.add_detailed("orders", 0, 20 + i, 5 + i, 0);
+        }
+        let source =
+            |offset| lookup_target_offset_without_extrapolating(&mapping, "orders", 0, offset);
+        assert_eq!(source(9), None);
+        assert_eq!(source(10), Some(0));
+        assert_eq!(source(14), Some(4));
+        assert_eq!(source(17), Some(5), "in the gap: the next record");
+        assert_eq!(source(24), Some(9));
+        assert_eq!(source(25), Some(10), "everything was consumed");
+        assert_eq!(source(26), None);
+        assert_eq!(
+            lookup_target_offset_without_extrapolating(&mapping, "orders", 1, 10),
+            None
+        );
+
+        let target = |offset| detailed_mapping_target_contains(&mapping, "orders", 0, offset);
+        assert!(!target(-1) && target(0) && target(10) && !target(11));
     }
 
     /// Core 0.26.1+ writes the report as compact JSON; earlier releases wrote
