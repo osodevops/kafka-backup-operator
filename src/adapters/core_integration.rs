@@ -409,6 +409,9 @@ fn to_core_backup_options(resolved: &ResolvedBackupConfig) -> BackupOptions {
         retention: None,
         circuit_breaker: to_core_circuit_breaker(resolved.circuit_breaker.as_ref()),
         shutdown_grace_secs: BackupOptions::default().shutdown_grace_secs,
+        // Hourly folders and the save-age limit have no CRD setting yet.
+        hourly_folders: false,
+        max_save_age_secs: None,
     }
 }
 
@@ -556,6 +559,8 @@ fn to_core_restore_options(resolved: &ResolvedRestoreConfig) -> RestoreOptions {
             HeaderPreflightPolicy::Skip => HeaderPreflightMode::Skip,
         },
         header_preflight_external: false,
+        // Chains of hourly folders have no CRD setting yet.
+        hourly_folders: false,
         dry_run_check_segments: false,
         record_filter: None,
         record_filter_fingerprint: None,
