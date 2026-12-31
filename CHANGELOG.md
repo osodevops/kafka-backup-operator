@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.9.5 - 2026-12-31
+
+### Fixed
+
+- A `KafkaRestore` into a cluster without the topics failed with
+  `DescribeConfigs failed for 2/<topic>: error_code=3 message=`
+  ([strimzi-backup-operator#88](https://github.com/osodevops/strimzi-backup-operator/issues/88)).
+  The status now names the missing topics. Set `spec.createTopics: true` to have
+  the restore create them; the message calls the option by its name in core,
+  `create_topics`.
+
+### Changed
+
+- Embed `kafka-backup-core` 0.32.2 (from 0.32.0).
+
+No CRD change.
+
 ## 1.9.4 - 2026-12-30
 
 ### Fixed

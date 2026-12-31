@@ -1711,9 +1711,9 @@ dependencies = [
 
 [[package]]
 name = "kafka-backup-core"
-version = "0.32.0"
+version = "0.32.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c87574950577ef4475535443893559160e4ed6767518a68c44a57379fae5c1ea"
+checksum = "4138e98f0985955a3e002cd6640230e7a8046983d8db025d231fe5be05e28136"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1773,7 +1773,7 @@ dependencies = [
 
 [[package]]
 name = "kafka-backup-operator"
-version = "1.9.4"
+version = "1.9.5"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2891,7 +2891,7 @@ dependencies = [
  "quinn-udp",
  "rustc-hash",
  "rustls",
- "socket2 0.5.10",
+ "socket2 0.6.5",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -2930,7 +2930,7 @@ dependencies = [
  "cfg_aliases",
  "libc",
  "once_cell",
- "socket2 0.5.10",
+ "socket2 0.6.5",
  "tracing",
  "windows-sys 0.61.2",
 ]
