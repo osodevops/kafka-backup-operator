@@ -93,6 +93,11 @@ The operator provides five CRDs for managing Kafka backup and restore operations
 
 ## Upgrade Notes
 
+### 1.9.5
+
+Embeds core `0.32.2`. A restore into a cluster without the topics names them;
+set `spec.createTopics: true` to have it create them. No CRD change.
+
 ### 1.9.4
 
 Embeds core `0.32`. A restore's memory no longer grows with the number of
